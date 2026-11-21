@@ -13046,6 +13046,9 @@ function espnFindArsenal(d){
   })[0] || null;
 }
 function espnEventFor(m){
+  // ESPN에서는 그날 "아스날 경기"를 찾는다 — 아스날이 없는 경기(리더보드 라운드의 타팀 경기 등)를 넘기면
+  // 같은 날 아스날 경기를 엉뚱하게 집어 온다(맨시티–풀럼 상세에 시작 전 아스날–뉴캐슬이 떠서 11대11 빈 화면).
+  if(!isArsenalTeam(m.homeTeam) && !isArsenalTeam(m.awayTeam)) return Promise.resolve(null);
   if(_espnEv[m.id]) return Promise.resolve(_espnEv[m.id]);
   var b = espnBoardUrl(m);
   return espnFetch(b.url).then(function(d){
