@@ -3322,9 +3322,19 @@ function apiFetchOne(url, opts){
 // 모달이 만드는 URL과 한 글자도 다르면 캐시가 안 맞으므로 같은 방식으로 만든다.
 // 서버가 확정 경기를 1년짜리 immutable로 내려주므로, 응답 형식이 바뀌면 v를
 // 올려야 브라우저가 옛 응답을 버린다. v2: 승부차기(shootout) 필드 추가. v3: 거리 스탯 한글화·km 환산.
+// Fotmob이 막혀 경기 id가 ESPN 네이티브(9자리+)도 Fotmob도 아닐 때(리더보드 라운드=FPL id 'fpl:..'),
+// 서버가 ESPN 상세를 날짜·양 팀 이름으로 찾도록 메타를 실어 준다. 네이티브 ESPN id면 빈 문자열.
+function matchMetaQS(m){
+  if(!m||/^\d{9,}$/.test(String(m.id))) return '';
+  var q='';
+  if(m.utcDate) q+='&date='+encodeURIComponent(m.utcDate);
+  if(m.homeTeam&&m.homeTeam.name) q+='&h='+encodeURIComponent(m.homeTeam.name);
+  if(m.awayTeam&&m.awayTeam.name) q+='&a='+encodeURIComponent(m.awayTeam.name);
+  return q;
+}
 function matchDetailUrl(m){
   var slug=COMP_SLUG_MAP[m.competition&&m.competition.short]||'eng.1';
-  return FN+'/match?id='+m.id+'&slug='+slug+'&v=3';
+  return FN+'/match?id='+m.id+'&slug='+slug+'&v=3'+matchMetaQS(m);
 }
 // 팀 이름은 API마다 다르게 온다 — 일정 카드(Fotmob 팀 일정)는 짧은 표시명
 // ("PSG", "Man City"), 경기 상세(matchDetails)는 정식 이름("Paris Saint-Germain",
@@ -7604,7 +7614,7 @@ function openMatchModal(m, isAuto, opts){
   // 캐시버스터를 빼야 브라우저 캐시가 히트해 스피너 없이 열린다. 프리페치도
   // 같은 URL(matchDetailUrl)을 써야 캐시가 맞는다.
   var matchUrl = isSettledMatch(m) ? matchDetailUrl(m)
-    : FN+'/match?id='+m.id+'&slug='+slug+'&_='+Date.now();
+    : FN+'/match?id='+m.id+'&slug='+slug+'&_='+Date.now()+matchMetaQS(m);
   Promise.all([
     m.status==='IN_PLAY' ? liveDetailFetch(m, matchUrl) : fetch(matchUrl).then(function(r){ return r.json(); }),
     oppInjPromise,

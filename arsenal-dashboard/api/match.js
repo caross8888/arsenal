@@ -114,6 +114,56 @@ async function resolveEspnIdFromFotmob(fotmobId){
   return null;
 }
 
+// Fotmob 없이 ESPN id를 찾는다 — 리더보드 라운드(FPL 일정)처럼 Fotmob 경기 id가
+// 아닌 항목은 날짜·양 팀 이름만 들고 온다. 위 resolveEspnIdFromFotmob의 이름 매칭을
+// 그대로 쓰되, 날짜·이름을 Fotmob 대신 호출자가 넘긴 메타에서 받는다.
+// FPL 팀 이름과 ESPN 표기가 다른 경우(정규화 후) — 한쪽을 상대 표기로도 비교한다.
+const META_TEAM_ALIAS = {
+  spurs: ['tottenham', 'tottenhamhotspur'],
+  wolves: ['wolverhampton', 'wolverhamptonwanderers'],
+  manutd: ['manchesterunited'],
+  mancity: ['manchestercity'],
+  nottmforest: ['nottinghamforest'],
+  newcastle: ['newcastleunited'],
+  westham: ['westhamunited'],
+  brighton: ['brightonhovealbion'],
+  leeds: ['leedsunited'],
+};
+async function resolveEspnIdFromMeta(dateISO, homeName, awayName){
+  if(!dateISO || !homeName || !awayName) return null;
+  const t = Date.parse(dateISO);
+  if(!Number.isFinite(t)) return null;
+  const norm = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z]/g,'');
+  // 각 팀을 "받아들일 수 있는 정규화 표기 집합"으로 — 별칭을 양방향으로 넣는다.
+  const expand = raw => {
+    const n = norm(raw);
+    const set = new Set([n]);
+    if(META_TEAM_ALIAS[n]) META_TEAM_ALIAS[n].forEach(a => set.add(a));
+    for(const [k, vs] of Object.entries(META_TEAM_ALIAS)) if(vs.includes(n)) { set.add(k); vs.forEach(a => set.add(a)); }
+    return set;
+  };
+  const want = [expand(homeName), expand(awayName)];
+  if(want.some(s => s.size === 0 || [...s][0] === '')) return null;
+  // 킥오프가 UTC 자정 근처면 ESPN 스코어보드의 날짜 버킷이 하루 어긋날 수 있어 전날·당일·다음날을 본다.
+  const days = [...new Set([t - 86400000, t, t + 86400000].map(ms => new Date(ms).toISOString().slice(0,10).replace(/-/g,'')))];
+  const namesOf = c => new Set([c.team?.shortDisplayName, c.team?.displayName, c.team?.name].map(norm).filter(Boolean));
+  const hit = (wantSet, espnSet) => [...wantSet].some(n => espnSet.has(n));
+  const loose = (wantSet, espnSet) => [...wantSet].some(n => [...espnSet].some(c => c === n || (c.length >= 4 && n.length >= 4 && (n.includes(c) || c.includes(n)))));
+  for(const dateStr of days){
+    let sj;
+    try {
+      const sr = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates=${dateStr}&limit=1000`,
+        {headers: {'User-Agent':'Mozilla/5.0'}, signal: AbortSignal.timeout(8000)});
+      if(!sr.ok) continue;
+      sj = await sr.json();
+    } catch(_){ continue; }
+    const evs = (sj.events || []).map(e => ({id: e.id, cs: (e.competitions?.[0]?.competitors || []).map(namesOf)})).filter(e => e.cs.length === 2);
+    for(const e of evs){ if(want.every(w => e.cs.some(set => hit(w, set)))) return e.id; }
+    for(const e of evs){ if(want.every(w => e.cs.some(set => loose(w, set)))) return e.id; }
+  }
+  return null;
+}
+
 // ── Fotmob 경기 상세 ─────────────────────────────────────────
 // ESPN엔 없는 xG·큰 기회·박스 내 터치·선수 평점이 여기서 들어온다.
 // 출력 모양은 아래 ESPN 경로와 동일하게 맞춘다 — 프론트가 둘을 구분하지 않도록.
@@ -519,6 +569,8 @@ export default async function handler(req, res) {
 
   const { id: eventId, slug } = req.query;
   if (!eventId) return res.status(400).json({ error: 'event id required' });
+  // Fotmob 없이 ESPN id를 환산하기 위한 메타(리더보드 라운드=FPL 일정이 넘긴다): 날짜·양 팀 이름.
+  const metaDate = req.query.date || null, metaHome = req.query.h || null, metaAway = req.query.a || null;
 
   // 코멘터리만 따로 (라이브 경기 "코멘트" 탭 전용, 지연 로드)
   if (req.query.commentary) {
@@ -609,25 +661,28 @@ export default async function handler(req, res) {
         if (data && (data.header || data.boxscore || data.plays)) { raw = data; break; }
       } catch (_) {}
     }
-    // ESPN id로 못 찾았으면 Fotmob id로 보고 환산해서 한 번 더 시도
+    // ESPN id로 못 찾았으면 환산해서 한 번 더 시도. Fotmob 환산을 먼저 보되(살아 있으면
+    // 네이티브 Fotmob id도 처리), 막혀 있으면 호출자가 넘긴 날짜·팀명 메타로 ESPN에서 직접 찾는다.
     if (!raw) {
-      try {
-        const resolved = await resolveEspnIdFromFotmob(eventId);
-        if (resolved) {
-          espnId = resolved;
-          for (const s of slugsToTry) {
-            try {
-              const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${s}/summary?event=${espnId}`, {
-                headers: { 'User-Agent': 'Mozilla/5.0' },
-                signal: AbortSignal.timeout(7000),
-              });
-              if (!r.ok) continue;
-              const data = await r.json();
-              if (data && (data.header || data.boxscore || data.plays)) { raw = data; break; }
-            } catch (_) {}
-          }
+      let resolved = null;
+      try { resolved = await resolveEspnIdFromFotmob(eventId); } catch (_) {}
+      if (!resolved) {
+        try { resolved = await resolveEspnIdFromMeta(metaDate, metaHome, metaAway); } catch (_) {}
+      }
+      if (resolved) {
+        espnId = resolved;
+        for (const s of slugsToTry) {
+          try {
+            const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${s}/summary?event=${espnId}`, {
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+              signal: AbortSignal.timeout(7000),
+            });
+            if (!r.ok) continue;
+            const data = await r.json();
+            if (data && (data.header || data.boxscore || data.plays)) { raw = data; break; }
+          } catch (_) {}
         }
-      } catch (_) {}
+      }
     }
     if (!raw) return res.status(404).json({ error: 'match not found - tried slugs: ' + slugsToTry.join(',') + ' for event: ' + eventId });
 
