@@ -29,6 +29,43 @@ const FPL_HEADERS = {
   'Referer':'https://fantasy.premierleague.com/',
 };
 
+// Fotmob이 막혔을 때(x-mas 서명 요구) 리더보드 라운드 패널용 PL 시즌 일정을 FPL 공식 API로 만든다.
+// roundResults 분기가 쓰는 것과 같은 경기 모양을 돌려준다. id는 'fpl:<fixtureId>'(Fotmob 경기 id와
+// 섞이지 않게 접두). 크레스트는 PL 공식 배지(team.code 기준).
+async function roundResultsFromFPL(){
+  const [bRes, fRes] = await Promise.all([
+    fetch(FPL_URL, {headers: FPL_HEADERS, signal: AbortSignal.timeout(10000)}),
+    fetch('https://fantasy.premierleague.com/api/fixtures/', {headers: FPL_HEADERS, signal: AbortSignal.timeout(10000)}),
+  ]);
+  if(!bRes.ok) throw new Error(`FPL bootstrap: ${bRes.status}`);
+  if(!fRes.ok) throw new Error(`FPL fixtures: ${fRes.status}`);
+  const boot = JSON.parse(await bRes.text());
+  const fixtures = JSON.parse(await fRes.text());
+  const teamById = {};
+  for(const t of (boot.teams || [])){
+    teamById[t.id] = {
+      id: t.id,
+      name: t.name,
+      crest: t.code ? `https://resources.premierleague.com/premierleague/badges/70/t${t.code}.png` : null,
+    };
+  }
+  return (Array.isArray(fixtures) ? fixtures : []).map(fx => {
+    const home = teamById[fx.team_h], away = teamById[fx.team_a];
+    const started = !!fx.started, finished = !!(fx.finished || fx.finished_provisional);
+    return {
+      id: 'fpl:' + fx.id,
+      utcDate: fx.kickoff_time || null,
+      status: finished ? 'FINISHED' : started ? 'IN_PLAY' : 'TIMED',
+      round: parseInt(fx.event, 10) || 0,
+      homeTeam: home || {id: fx.team_h, name: '', crest: null},
+      awayTeam: away || {id: fx.team_a, name: '', crest: null},
+      score: {fullTime: {home: fx.team_h_score != null ? fx.team_h_score : null, away: fx.team_a_score != null ? fx.team_a_score : null}},
+    };
+  })
+    .filter(m => m.utcDate && m.round)
+    .sort((a,b) => new Date(a.utcDate) - new Date(b.utcDate));
+}
+
 const FOTMOB_HEADERS = {
   'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
 };
@@ -2219,26 +2256,36 @@ export default async function handler(req, res) {
       const roundTtl = roundHit && roundHit.data && roundHit.data.hasLive ? ROUND_TTL_LIVE : getTTL(roundCacheKey);
       let seasonData = roundHit && Date.now() - roundHit.ts < roundTtl ? roundHit.data : null;
       if(!seasonData){
-        const fr = await fetch('https://www.fotmob.com/api/data/leagues?id=47',
-          {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(10000)});
-        if(!fr.ok) throw new Error(`Fotmob league fixtures: ${fr.status}`);
-        const fj = await fr.json();
-        const fmCrest = id => id ? `https://images.fotmob.com/image_resources/logo/teamlogo/${id}.png` : null;
-        const allSeasonMatches = ((fj.fixtures && fj.fixtures.allMatches) || []).map(m => {
-          const st = m.status || {};
-          const sc = String(st.scoreStr||'').match(/(\d+)\s*-\s*(\d+)/);
-          return {
-            id: m.id,
-            utcDate: st.utcTime,
-            status: st.cancelled ? 'CANCELED' : st.finished ? 'FINISHED' : st.started ? 'IN_PLAY' : 'TIMED',
-            round: parseInt(m.round, 10) || 0,
-            homeTeam: {id: m.home?.id, name: m.home?.shortName || m.home?.name, crest: fmCrest(m.home?.id)},
-            awayTeam: {id: m.away?.id, name: m.away?.shortName || m.away?.name, crest: fmCrest(m.away?.id)},
-            score: {fullTime: {home: sc ? +sc[1] : null, away: sc ? +sc[2] : null}},
-          };
-        })
-          .filter(m => m.utcDate && m.round)
-          .sort((a,b) => new Date(a.utcDate) - new Date(b.utcDate));
+        let allSeasonMatches = null;
+        try {
+          const fr = await fetch('https://www.fotmob.com/api/data/leagues?id=47',
+            {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(10000)});
+          if(!fr.ok) throw new Error(`Fotmob league fixtures: ${fr.status}`);
+          const fj = await fr.json();
+          const fmCrest = id => id ? `https://images.fotmob.com/image_resources/logo/teamlogo/${id}.png` : null;
+          allSeasonMatches = ((fj.fixtures && fj.fixtures.allMatches) || []).map(m => {
+            const st = m.status || {};
+            const sc = String(st.scoreStr||'').match(/(\d+)\s*-\s*(\d+)/);
+            return {
+              id: m.id,
+              utcDate: st.utcTime,
+              status: st.cancelled ? 'CANCELED' : st.finished ? 'FINISHED' : st.started ? 'IN_PLAY' : 'TIMED',
+              round: parseInt(m.round, 10) || 0,
+              homeTeam: {id: m.home?.id, name: m.home?.shortName || m.home?.name, crest: fmCrest(m.home?.id)},
+              awayTeam: {id: m.away?.id, name: m.away?.shortName || m.away?.name, crest: fmCrest(m.away?.id)},
+              score: {fullTime: {home: sc ? +sc[1] : null, away: sc ? +sc[2] : null}},
+            };
+          })
+            .filter(m => m.utcDate && m.round)
+            .sort((a,b) => new Date(a.utcDate) - new Date(b.utcDate));
+          if(!allSeasonMatches.length) throw new Error('Fotmob 빈 일정');
+        } catch(fotErr){
+          // Fotmob이 막히면(2026-12부터 x-mas 서명 헤더 요구 → 401) FPL 공식 일정으로 같은 모양을 만든다.
+          // id는 Fotmob 경기 id가 아니라 'fpl:<fixtureId>'가 되므로, 라운드 행을 눌러 여는 경기 상세
+          // (api/match.js, Fotmob matchId 기준)는 Fotmob 복구 전까지 동작하지 않는다 — 목록 표시가 우선.
+          allSeasonMatches = await roundResultsFromFPL();
+          if(!allSeasonMatches.length) throw fotErr;
+        }
         let maxRound = 0, latestFinishedRound = 0, hasLive = false;
         for(const m of allSeasonMatches){
           if(m.round > maxRound) maxRound = m.round;
