@@ -1,0 +1,89 @@
+// Fotmob x-mas 서명 — 2026-12부터 Fotmob이 비브라우저 요청을 401(x-mas-rejected)로 막으면서
+// 필요해졌다. 운영자가 Fotmob 프런트엔드 번들에서 확인한 서명식을 그대로 구현한다:
+//
+//   body      = { url: <경로+쿼리>, code: Date.now(), foo: <클라이언트 버전>, buildTime: <상수> }
+//   signature = md5( JSON.stringify(body) + SECRET ).toUpperCase()
+//   x-mas     = base64( UTF-8( JSON.stringify({ body, signature }) ) )
+//
+// 서버 검증은 둘이다(실측): (1) signature가 우리가 보낸 body와 일치하는지, (2) foo가 "현재 유효한"
+// 클라이언트 버전인지. 그래서 foo는 상수로 박으면 Fotmob 배포 때 깨지므로, 아무 응답에나 공짜로
+// 오는 x-client-version 헤더(401에도 온다)에서 받아 캐시해 쓴다. buildTime·code는 서버가 엄격히
+// 안 봐서(옛 buildTime·25시간 전 code도 통과) 상수·현재시각으로 둔다.
+//
+// SECRET은 누구나 받는 Fotmob 공개 번들에 들어 있는 값이라 비밀이 아니다. 대시보드 "텍스트" 변수는
+// git 배포 때 지워지므로(운영 사고 이력), 여기 상수로 두고 env가 있으면 그걸 우선한다.
+
+const XMAS_SECRET = (globalThis.process && globalThis.process.env && globalThis.process.env.FOTMOB_XMAS_SECRET)
+  || '7904890c1fc8d1be61e1f96b5de3c1c1516c8195448754e907086f5d4b5e10f4';
+const BUILD_TIME = '1796219728594';
+const DEFAULT_CLIENT_VERSION = 'production:2e6209295465638759b4e7bdbf103653b78d919c';
+export const FOTMOB_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+
+// ── 순수 JS MD5 (Workers 런타임엔 MD5가 없다 — crypto.subtle은 SHA 계열만) ──
+function md5(str){
+  function rl(n,c){return (n<<c)|(n>>>(32-c));}
+  function au(x,y){const l=(x&0xFFFF)+(y&0xFFFF),m=(x>>16)+(y>>16)+(l>>16);return (m<<16)|(l&0xFFFF);}
+  function cmn(q,a,b,x,s,t){return au(rl(au(au(a,q),au(x,t)),s),b);}
+  function ff(a,b,c,d,x,s,t){return cmn((b&c)|((~b)&d),a,b,x,s,t);}
+  function gg(a,b,c,d,x,s,t){return cmn((b&d)|(c&(~d)),a,b,x,s,t);}
+  function hh(a,b,c,d,x,s,t){return cmn(b^c^d,a,b,x,s,t);}
+  function ii(a,b,c,d,x,s,t){return cmn(c^(b|(~d)),a,b,x,s,t);}
+  function b2w(input){
+    const out=[];for(let i=0;i<input.length*8;i+=8) out[i>>5]|=(input.charCodeAt(i/8)&0xFF)<<(i%32);return out;
+  }
+  function utf8(s){return unescape(encodeURIComponent(s));}
+  function w2h(w){let s='';for(let i=0;i<w.length*4;i++) s+=((w[i>>2]>>((i%4)*8+4))&0xF).toString(16)+((w[i>>2]>>((i%4)*8))&0xF).toString(16);return s;}
+  const s=utf8(str);const x=b2w(s);const len=s.length*8;
+  x[len>>5]|=0x80<<(len%32);x[(((len+64)>>>9)<<4)+14]=len;
+  let a=1732584193,b=-271733879,c=-1732584194,d=271733878;
+  for(let i=0;i<x.length;i+=16){
+    const oa=a,ob=b,oc=c,od=d;
+    a=ff(a,b,c,d,x[i],7,-680876936);d=ff(d,a,b,c,x[i+1],12,-389564586);c=ff(c,d,a,b,x[i+2],17,606105819);b=ff(b,c,d,a,x[i+3],22,-1044525330);
+    a=ff(a,b,c,d,x[i+4],7,-176418897);d=ff(d,a,b,c,x[i+5],12,1200080426);c=ff(c,d,a,b,x[i+6],17,-1473231341);b=ff(b,c,d,a,x[i+7],22,-45705983);
+    a=ff(a,b,c,d,x[i+8],7,1770035416);d=ff(d,a,b,c,x[i+9],12,-1958414417);c=ff(c,d,a,b,x[i+10],17,-42063);b=ff(b,c,d,a,x[i+11],22,-1990404162);
+    a=ff(a,b,c,d,x[i+12],7,1804603682);d=ff(d,a,b,c,x[i+13],12,-40341101);c=ff(c,d,a,b,x[i+14],17,-1502002290);b=ff(b,c,d,a,x[i+15],22,1236535329);
+    a=gg(a,b,c,d,x[i+1],5,-165796510);d=gg(d,a,b,c,x[i+6],9,-1069501632);c=gg(c,d,a,b,x[i+11],14,643717713);b=gg(b,c,d,a,x[i],20,-373897302);
+    a=gg(a,b,c,d,x[i+5],5,-701558691);d=gg(d,a,b,c,x[i+10],9,38016083);c=gg(c,d,a,b,x[i+15],14,-660478335);b=gg(b,c,d,a,x[i+4],20,-405537848);
+    a=gg(a,b,c,d,x[i+9],5,568446438);d=gg(d,a,b,c,x[i+14],9,-1019803690);c=gg(c,d,a,b,x[i+3],14,-187363961);b=gg(b,c,d,a,x[i+8],20,1163531501);
+    a=gg(a,b,c,d,x[i+13],5,-1444681467);d=gg(d,a,b,c,x[i+2],9,-51403784);c=gg(c,d,a,b,x[i+7],14,1735328473);b=gg(b,c,d,a,x[i+12],20,-1926607734);
+    a=hh(a,b,c,d,x[i+5],4,-378558);d=hh(d,a,b,c,x[i+8],11,-2022574463);c=hh(c,d,a,b,x[i+11],16,1839030562);b=hh(b,c,d,a,x[i+14],23,-35309556);
+    a=hh(a,b,c,d,x[i+1],4,-1530992060);d=hh(d,a,b,c,x[i+4],11,1272893353);c=hh(c,d,a,b,x[i+7],16,-155497632);b=hh(b,c,d,a,x[i+10],23,-1094730640);
+    a=hh(a,b,c,d,x[i+13],4,681279174);d=hh(d,a,b,c,x[i],11,-358537222);c=hh(c,d,a,b,x[i+3],16,-722521979);b=hh(b,c,d,a,x[i+6],23,76029189);
+    a=hh(a,b,c,d,x[i+9],4,-640364487);d=hh(d,a,b,c,x[i+12],11,-421815835);c=hh(c,d,a,b,x[i+15],16,530742520);b=hh(b,c,d,a,x[i+2],23,-995338651);
+    a=ii(a,b,c,d,x[i],6,-198630844);d=ii(d,a,b,c,x[i+7],10,1126891415);c=ii(c,d,a,b,x[i+14],15,-1416354905);b=ii(b,c,d,a,x[i+5],21,-57434055);
+    a=ii(a,b,c,d,x[i+12],6,1700485571);d=ii(d,a,b,c,x[i+3],10,-1894986606);c=ii(c,d,a,b,x[i+10],15,-1051523);b=ii(b,c,d,a,x[i+1],21,-2054922799);
+    a=ii(a,b,c,d,x[i+8],6,1873313359);d=ii(d,a,b,c,x[i+15],10,-30611744);c=ii(c,d,a,b,x[i+6],15,-1560198380);b=ii(b,c,d,a,x[i+13],21,1309151649);
+    a=ii(a,b,c,d,x[i+4],6,-145523070);d=ii(d,a,b,c,x[i+11],10,-1120210379);c=ii(c,d,a,b,x[i+2],15,718787259);b=ii(b,c,d,a,x[i+9],21,-343485551);
+    a=au(a,oa);b=au(b,ob);c=au(c,oc);d=au(d,od);
+  }
+  return w2h([a,b,c,d]);
+}
+
+// 클라이언트 버전 캐시 — 응답 헤더에서 받아 최신으로 유지한다.
+let cv = null, cvAt = 0;
+const CV_TTL = 6 * 60 * 60 * 1000;
+export function noteClientVersion(v){ if(v){ cv = v; cvAt = Date.now(); } }
+function clientVersion(){
+  if(cv && Date.now() - cvAt < CV_TTL) return cv;
+  return cv || DEFAULT_CLIENT_VERSION;   // 만료돼도 다음 응답 헤더로 갱신될 때까진 마지막 값
+}
+
+function b64utf8(s){
+  return btoa(Array.from(new TextEncoder().encode(s), byte => String.fromCharCode(byte)).join(''));
+}
+
+// 경로(쿼리 포함)로 x-mas 값과 쓰인 클라이언트 버전을 만든다.
+export function xmasFor(path){
+  const version = clientVersion();
+  const body = { url: path, code: Date.now(), foo: version, buildTime: BUILD_TIME };
+  const signature = md5(JSON.stringify(body) + XMAS_SECRET).toUpperCase();
+  return { xmas: b64utf8(JSON.stringify({ body, signature })), version };
+}
+
+export function isFotmobHost(host){
+  return host === 'www.fotmob.com' || host === 'data.fotmob.com';
+}
+
+// 테스트용(실제 서명 재현 확인)
+export const _md5 = md5;
