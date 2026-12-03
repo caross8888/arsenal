@@ -14,7 +14,7 @@ import social from '../arsenal-dashboard/api/social.js';
 import videos from '../arsenal-dashboard/api/videos.js';
 import {runSnapshots} from './snapshots.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
-import {isFotmobHost, xmasFor, noteClientVersion, FOTMOB_UA} from './fotmob-sign.js';
+import {isFotmobHost, xmasFor, FOTMOB_UA} from './fotmob-sign.js';
 
 const HANDLERS = {career, football, game, holidays, maintenance, match, news, pick, preview_ai, social, videos};
 
@@ -63,13 +63,21 @@ function patchSelfFetch(env, host){
       // Fotmob은 비브라우저 요청을 401로 막아서, 모든 요청에 x-mas 서명을 주입한다(32개 호출 지점
       // 대신 여기 한 곳). 응답의 x-client-version을 받아 다음 서명에 쓸 버전을 최신으로 유지한다.
       if(isFotmobHost(u.host)){
-        const {xmas, version} = xmasFor(u.pathname + u.search);
+        const path = u.pathname + u.search;
+        let {xmas, version} = await xmasFor(path);
         const headers = new Headers((init && init.headers) || (typeof input !== 'string' && input.headers) || undefined);
         headers.set('x-mas', xmas);
         headers.set('x-client-version', version);
         if(!headers.has('User-Agent')) headers.set('User-Agent', FOTMOB_UA);
         const signedInit = Object.assign({}, init, {headers});
-        return outer(input, signedInit).then(r => { noteClientVersion(r.headers.get('x-client-version')); return r; });
+        let response = await outer(input, signedInit);
+        if(response.status === 401){
+          ({xmas, version} = await xmasFor(path, true));
+          headers.set('x-mas', xmas);
+          headers.set('x-client-version', version);
+          response = await outer(input, Object.assign({}, init, {headers}));
+        }
+        return response;
       }
     } catch(_){}
     return outer(input, init);
