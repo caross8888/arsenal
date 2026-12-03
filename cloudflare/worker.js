@@ -203,6 +203,13 @@ async function homeFromFile(bucket){
       if(!p || !p.at || now - Date.parse(p.at) >= HOME_FILE_MAX_AGE) return null;
       parts[t] = p.data;
     }
+    // FotMob 일정은 7자리 안팎의 match id를 사용한다. 예전 ESPN 스냅샷은
+    // 9자리 event id를 들고 있어 상세 모달에 넘기면 FotMob matchDetails가
+    // 엉뚱한 경기/빈 응답을 만든다. 오래된 형식은 파일 전체를 사용하지 않고
+    // 핸들러가 최신 FotMob 묶음을 다시 만들게 한다.
+    const fixtureIds = (parts.fixtures && parts.fixtures.matches || [])
+      .map(m => String(m && m.id || '')).filter(Boolean);
+    if(fixtureIds.length && fixtureIds.some(id => !/^\d{6,8}$/.test(id))) return null;
     return new Response(JSON.stringify({parts, missing: []}), {headers: {
       'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*',
       'cache-control': 'public, max-age=60', 'x-home-source': 'r2'}});
