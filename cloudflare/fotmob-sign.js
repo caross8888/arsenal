@@ -13,10 +13,10 @@
 // SECRET은 누구나 받는 Fotmob 공개 번들에 들어 있는 값이라 비밀이 아니다. 대시보드 "텍스트" 변수는
 // git 배포 때 지워지므로(운영 사고 이력), 여기 상수로 두고 env가 있으면 그걸 우선한다.
 
-const XMAS_SECRET = (globalThis.process && globalThis.process.env && globalThis.process.env.FOTMOB_XMAS_SECRET)
-  || '7904890c1fc8d1be61e1f96b5de3c1c1516c8195448754e907086f5d4b5e10f4';
-const BUILD_TIME = '1796219728594';
-const DEFAULT_CLIENT_VERSION = 'production:2e6209295465638759b4e7bdbf103653b78d919c';
+const FALLBACK_SECRET = (globalThis.process && globalThis.process.env && globalThis.process.env.FOTMOB_XMAS_SECRET)
+  || '18b6b4fb4ae389cdce9a0984cf1fc15e0ec3694644c139f8fc1bada9b2962aaf';
+const FALLBACK_BUILD_TIME = '1796286069770';
+const FALLBACK_CLIENT_VERSION = 'production:8e9b4cf740f36024c972bfb44a562a0979536fea';
 export const FOTMOB_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
@@ -60,13 +60,30 @@ function md5(str){
   return w2h([a,b,c,d]);
 }
 
-// 클라이언트 버전 캐시 — 응답 헤더에서 받아 최신으로 유지한다.
-let cv = null, cvAt = 0;
-const CV_TTL = 6 * 60 * 60 * 1000;
-export function noteClientVersion(v){ if(v){ cv = v; cvAt = Date.now(); } }
-function clientVersion(){
-  if(cv && Date.now() - cvAt < CV_TTL) return cv;
-  return cv || DEFAULT_CLIENT_VERSION;   // 만료돼도 다음 응답 헤더로 갱신될 때까진 마지막 값
+// FotMob 공개 번들에서 현재 서명 재료를 주기적으로 읽는다. 값들은 비밀이 아니라
+// 클라이언트 번들에 들어 있으므로, Worker 환경변수에 고정해 두면 새 배포 때 다시 깨진다.
+const nativeFetch = globalThis.fetch.bind(globalThis);
+const META_TTL = 6 * 60 * 60 * 1000;
+let meta = {secret: FALLBACK_SECRET, buildTime: FALLBACK_BUILD_TIME, version: FALLBACK_CLIENT_VERSION, at: 0};
+async function loadMetadata(force = false){
+  if(!force && Date.now() - meta.at < META_TTL) return meta;
+  try {
+    const page = await nativeFetch('https://www.fotmob.com/', {headers: {'User-Agent': FOTMOB_UA}});
+    if(!page.ok) throw new Error(`FotMob page ${page.status}`);
+    const html = await page.text();
+    const path = html.match(/(?:src=|\")((?:https:\/\/www\.fotmob\.com)?\/_next\/static\/chunks\/pages\/_app-[^\"']+\.js)/)?.[1];
+    if(!path) throw new Error('FotMob app bundle missing');
+    const app = await nativeFetch(path.startsWith('http') ? path : `https://www.fotmob.com${path}`, {headers: {'User-Agent': FOTMOB_UA}});
+    if(!app.ok) throw new Error(`FotMob app ${app.status}`);
+    const js = await app.text();
+    const b = js.match(/foo:\"(production:[^\"]+)\",buildTime:\"(\d+)\"/);
+    const s = js.match(/JSON\.stringify\(n\)[^a-f0-9]*([a-f0-9]{64})/i);
+    if(!b || !s) throw new Error('FotMob x-mas metadata missing');
+    meta = {secret: s[1], version: b[1], buildTime: b[2], at: Date.now()};
+  } catch(_) {
+    meta = {...meta, at: Date.now()};
+  }
+  return meta;
 }
 
 function b64utf8(s){
@@ -74,11 +91,11 @@ function b64utf8(s){
 }
 
 // 경로(쿼리 포함)로 x-mas 값과 쓰인 클라이언트 버전을 만든다.
-export function xmasFor(path){
-  const version = clientVersion();
-  const body = { url: path, code: Date.now(), foo: version, buildTime: BUILD_TIME };
-  const signature = md5(JSON.stringify(body) + XMAS_SECRET).toUpperCase();
-  return { xmas: b64utf8(JSON.stringify({ body, signature })), version };
+export async function xmasFor(path, force = false){
+  const current = await loadMetadata(force);
+  const body = { url: path, code: Date.now(), foo: current.version, buildTime: current.buildTime };
+  const signature = md5(JSON.stringify(body) + current.secret).toUpperCase();
+  return { xmas: b64utf8(JSON.stringify({ body, signature })), version: current.version };
 }
 
 export function isFotmobHost(host){
