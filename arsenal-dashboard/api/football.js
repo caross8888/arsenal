@@ -2472,16 +2472,17 @@ export default async function handler(req, res) {
       // FPL bootstrap-static의 assists 필드는 공식 기록과 크게 어긋나서(예: 사카 10 vs 실제 5)
       // 대신 Fotmob이 자기 사이트에서 쓰는 stats/{leagueId}/season/{tournamentId}/{stat}.json을 그대로 가져온다.
       try {
-        const pageRes = await fetch(
-          'https://www.fotmob.com/leagues/47/stats/premier-league/players/goals',
+        // 예전엔 Fotmob 통계 HTML 페이지의 __NEXT_DATA__에서 seasonStatLinks(시즌별 TournamentId)를
+        // 뽑았는데, Fotmob이 데이터센터 IP의 HTML 페이지 요청을 봇 차단하면서(__NEXT_DATA__ 없는
+        // 페이지를 돌려줌) Cloudflare에선 통째로 실패했다. 똑같은 seasonStatLinks가 데이터 API
+        // (leagues?id=47)의 stats에 들어있고, 데이터 API는 x-mas 서명으로 통과하므로 그걸 쓴다.
+        const lgRes = await fetch(
+          'https://www.fotmob.com/api/data/leagues?id=47',
           {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(10000)}
         );
-        if(!pageRes.ok) throw new Error(`Fotmob 페이지: ${pageRes.status}`);
-        const html = await pageRes.text();
-        const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">(.*?)<\/script>/s);
-        if(!m) throw new Error('__NEXT_DATA__ 없음');
-        const pageData = JSON.parse(m[1]);
-        const seasonLinks = pageData?.props?.pageProps?.stats?.seasonStatLinks || [];
+        if(!lgRes.ok) throw new Error(`Fotmob 리그: ${lgRes.status}`);
+        const lgData = await lgRes.json();
+        const seasonLinks = lgData?.stats?.seasonStatLinks || [];
         if(!seasonLinks.length) throw new Error('시즌 목록 없음');
 
         const fetchStatList = async (tournamentId, statName) => {
