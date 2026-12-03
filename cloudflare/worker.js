@@ -55,7 +55,7 @@ function patchSelfFetch(env, host){
   if(patched) return;
   patched = true;
   const outer = globalThis.fetch;
-  globalThis.fetch = (input, init) => {
+  globalThis.fetch = async (input, init) => {
     countFetch(input, init);
     try {
       const u = new URL(typeof input === 'string' ? input : input.url);
