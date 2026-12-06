@@ -14,9 +14,9 @@
 // git 배포 때 지워지므로(운영 사고 이력), 여기 상수로 두고 env가 있으면 그걸 우선한다.
 
 const FALLBACK_SECRET = (globalThis.process && globalThis.process.env && globalThis.process.env.FOTMOB_XMAS_SECRET)
-  || '18b6b4fb4ae389cdce9a0984cf1fc15e0ec3694644c139f8fc1bada9b2962aaf';
-const FALLBACK_BUILD_TIME = '1796286069770';
-const FALLBACK_CLIENT_VERSION = 'production:8e9b4cf740f36024c972bfb44a562a0979536fea';
+  || 'b0373f4d0743707732472d658ccc12ff7577eca80b90710e21b9b814883c99ea';
+const FALLBACK_BUILD_TIME = '1796391363542';
+const FALLBACK_CLIENT_VERSION = 'production:edf0a35fc44505537e6c0141bc19582a03ffb240';
 export const FOTMOB_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
@@ -71,13 +71,21 @@ async function loadMetadata(force = false){
     const page = await nativeFetch('https://www.fotmob.com/', {headers: {'User-Agent': FOTMOB_UA}});
     if(!page.ok) throw new Error(`FotMob page ${page.status}`);
     const html = await page.text();
-    const path = html.match(/(?:src=|\")((?:https:\/\/www\.fotmob\.com)?\/_next\/static\/chunks\/pages\/_app-[^\"']+\.js)/)?.[1];
+    // 번들 호스트는 바뀐다(2026-12에 www.fotmob.com → static.fotmob.com으로 옮겨 정규식이 못 찾고 옛 비밀값으로 서명해 전부 401이 났다).
+    // 그래서 fotmob.com 하위 도메인이면 어디든, 상대 경로여도 받는다.
+    const path = html.match(/(?:src=|\")((?:https:\/\/[a-z0-9.-]*fotmob\.com)?\/_next\/static\/chunks\/pages\/_app-[^\"']+\.js)/)?.[1];
     if(!path) throw new Error('FotMob app bundle missing');
-    const app = await nativeFetch(path.startsWith('http') ? path : `https://www.fotmob.com${path}`, {headers: {'User-Agent': FOTMOB_UA}});
-    if(!app.ok) throw new Error(`FotMob app ${app.status}`);
+    // 번들은 표시된 호스트에서 받고, 실패하면 같은 경로를 www.fotmob.com에서 받는다(두 곳 모두 같은 파일을 준다 — 실측).
+    const bundlePath = path.replace(/^https:\/\/[^/]+/, '');
+    let app = null;
+    for(const u of [path.startsWith('http') ? path : `https://www.fotmob.com${path}`, `https://www.fotmob.com${bundlePath}`]){
+      try { app = await nativeFetch(u, {headers: {'User-Agent': FOTMOB_UA}}); if(app.ok) break; } catch(_) { app = null; }
+    }
+    if(!app || !app.ok) throw new Error(`FotMob app ${app ? app.status : 'fetch failed'}`);
     const js = await app.text();
     const b = js.match(/foo:\"(production:[^\"]+)\",buildTime:\"(\d+)\"/);
-    const s = js.match(/JSON\.stringify\(n\)[^a-f0-9]*([a-f0-9]{64})/i);
+    // 압축 변수 이름(n)은 번들마다 바뀔 수 있어 아무 이름이나 받는다.
+    const s = js.match(/JSON\.stringify\([A-Za-z_$][\w$]*\)[^a-f0-9]*([a-f0-9]{64})/i);
     if(!b || !s) throw new Error('FotMob x-mas metadata missing');
     meta = {secret: s[1], version: b[1], buildTime: b[2], at: Date.now()};
   } catch(_) {
