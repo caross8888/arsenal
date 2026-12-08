@@ -260,44 +260,16 @@ async function kvSetJSON(key, data, ttlSec){
   } catch(e){ /* 캐시 저장 실패는 무시 */ }
 }
 
-// Fotmob 루머 데이터는 공개 API가 아니라 Next.js 내부 데이터 엔드포인트
-// (/_next/data/{buildId}/...)로만 나온다 — buildId는 Fotmob이 새로 배포할
-// 때마다 바뀌는 값이라 하드코딩할 수 없다. 팀 페이지 HTML 자체에 그 값이
-// __NEXT_DATA__로 박혀있어서, 그걸 정규식으로 뽑아 KV에 몇 시간 캐싱해두고
-// (배포 주기가 그렇게 잦지 않음) 매 요청마다 페이지를 새로 안 긁게 한다.
-// 이 값이 만료돼서 실제 데이터 요청이 실패하면(배포로 buildId가 바뀐 경우)
-// 호출부에서 캐시를 무시하고 한 번 더 새로 받아오게 되어 있다.
-async function getFotmobBuildId(forceRefresh){
-  if(!forceRefresh){
-    const cached = await kvGetJSON('fotmobBuildId');
-    if(cached) return cached;
-  }
-  const pageRes = await fetch('https://www.fotmob.com/teams/9825/transfers/arsenal', {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(8000)});
-  if(!pageRes.ok) throw new Error('Fotmob 페이지 로드 실패');
-  const html = await pageRes.text();
-  const m = html.match(/"buildId":"([^"]+)"/);
-  if(!m) throw new Error('buildId를 찾을 수 없음');
-  await kvSetJSON('fotmobBuildId', m[1], 12 * 60 * 60);
-  return m[1];
-}
+// Fotmob 루머 — 루머 페이지(Rumour Mill)가 쓰는 /api/data/rumours?teamIds=…로 받는다(x-mas 서명은 Worker fetch 래퍼가 붙인다).
+// 예전엔 팀 이적 페이지의 Next.js 내부 데이터(/_next/data/{buildId}/…?mode=rumour)의 allRumours를 읽었는데,
+// 2026-12 Fotmob이 루머를 이 API로 옮기면서 그 주소는 확정 이적만 돌려줘 루머가 0건이 됐다.
+// 항목 모양(name·playerId·position·transferDate·fromClub…·fee·probability·sourceName·sourceUrl)은 예전과 같다.
 async function fetchFotmobRumours(){
-  const fetchWithBuildId = async buildId => {
-    const url = `https://www.fotmob.com/_next/data/${buildId}/ko/teams/${FIRST_TEAM_ID}/transfers/arsenal.json?mode=rumour&lng=ko&id=${FIRST_TEAM_ID}&tab=transfers&slug=arsenal`;
-    const r = await fetch(url, {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(8000)});
-    if(!r.ok) return null;
-    const j = await r.json();
-    const team = j.pageProps && j.pageProps.fallback && j.pageProps.fallback[`team-${FIRST_TEAM_ID}`];
-    return (team && team.transfers && team.transfers.allRumours) || null;
-  };
   try {
-    const buildId = await getFotmobBuildId(false);
-    let rumours = await fetchWithBuildId(buildId);
-    if(!rumours){
-      // 캐시된 buildId가 배포로 이미 바뀌었을 수 있음 — 한 번만 새로 받아서 재시도
-      const freshBuildId = await getFotmobBuildId(true);
-      rumours = await fetchWithBuildId(freshBuildId);
-    }
-    return rumours || [];
+    const r = await fetch(`https://www.fotmob.com/api/data/rumours?teamIds=${FIRST_TEAM_ID}&page=1`, {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(8000)});
+    if(!r.ok) return [];
+    const j = await r.json();
+    return Array.isArray(j.transfers) ? j.transfers : [];
   } catch(e){ return []; }
 }
 // Fotmob 팀 API의 한 스쿼드 멤버 → 이 앱이 카드 목록에서 기대하는 모양으로
