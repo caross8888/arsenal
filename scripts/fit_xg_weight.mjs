@@ -6,6 +6,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fotmobFetch } from './_fotmob.mjs';
 
 const CACHE = path.join(os.tmpdir(), 'arsenal-xg-cache');
 const HEADERS = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.fotmob.com/'};
@@ -15,7 +16,7 @@ async function table(leagueId, season){
   const f = path.join(CACHE, `t${leagueId}_${season.replace('/', '-')}.json`);
   if(fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8'));
   const url = `https://www.fotmob.com/api/data/leagues?id=${leagueId}&season=${encodeURIComponent(season)}`;
-  const j = await (await fetch(url, {headers: HEADERS})).json();
+  const j = await (await fotmobFetch(url, {headers: HEADERS})).json();
   const tb = (((j.table || [])[0] || {}).data || {}).table || {};
   const rows = {};
   (tb.all || []).forEach(t => {

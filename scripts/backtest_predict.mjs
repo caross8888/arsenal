@@ -21,6 +21,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { PARAMS, scoreProbs, blendRatio, decayedForm, homeEdgeFrom, restFactor, lambdasFrom } from '../arsenal-dashboard/api/_predict.js';
+import { fotmobFetch } from './_fotmob.mjs';
 
 const args = process.argv.slice(2);
 // --params priorK=12,halfLifeDays=90 형태로 계수를 덮어쓴다. 튜닝 시즌에서 고른
@@ -45,7 +46,7 @@ async function seasonMatches(season){
   const file = path.join(CACHE_DIR, `l${leagueId}_${season.replace('/', '-')}.json`);
   if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
   const url = `https://www.fotmob.com/api/data/leagues?id=${leagueId}&season=${encodeURIComponent(season)}`;
-  const j = await (await fetch(url, {headers: HEADERS})).json();
+  const j = await (await fotmobFetch(url, {headers: HEADERS})).json();
   const all = ((j.fixtures || {}).allMatches) || [];
   const out = [];
   for(const m of all){

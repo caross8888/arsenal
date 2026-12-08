@@ -23,6 +23,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { PARAMS, predictXI, posInfoFromPlayerData, isCupMatch } from '../arsenal-dashboard/api/_lineup.js';
+import { fotmobFetch } from './_fotmob.mjs';
 
 const args = process.argv.slice(2);
 const argVal = name => {
@@ -48,7 +49,7 @@ async function cachedJSON(name, url){
   fs.mkdirSync(CACHE_DIR, {recursive: true});
   const file = path.join(CACHE_DIR, name + '.json');
   if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
-  const r = await fetch(url, {headers: HEADERS});
+  const r = await fotmobFetch(url, {headers: HEADERS});
   if(!r.ok) throw new Error(`Fotmob ${r.status} ${url}`);
   const j = await r.json();
   fs.writeFileSync(file, JSON.stringify(j));

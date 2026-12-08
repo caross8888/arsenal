@@ -7,6 +7,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fotmobFetch } from './_fotmob.mjs';
 
 const CACHE = path.join(os.tmpdir(), 'arsenal-coef-cache');
 const HEADERS = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.fotmob.com/'};
@@ -16,7 +17,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function getJSON(url, key){
   const f = path.join(CACHE, key + '.json');
   if(fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8'));
-  const j = await (await fetch(url, {headers: HEADERS})).json();
+  const j = await (await fotmobFetch(url, {headers: HEADERS})).json();
   fs.writeFileSync(f, JSON.stringify(j));
   await sleep(120);
   return j;
