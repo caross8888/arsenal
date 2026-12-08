@@ -15,9 +15,12 @@ GitHub Personal Access Token 필요:
 """
 
 import requests
+import base64
+import hashlib
 import json
 import re
 import time
+from urllib.parse import urlencode, urlsplit
 import subprocess
 from pathlib import Path
 from datetime import datetime, timezone
@@ -33,6 +36,58 @@ HEADERS = {
     'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8',
     'Referer': 'https://www.fotmob.com/',
 }
+
+# Fotmob 페이지의 데이터 태그. 2026-12에 crossorigin 속성이 붙어 속성까지 정확히 맞추던 정규식이
+# 선수단·선수 페이지를 전부 "__NEXT_DATA__ 없음"으로 놓쳤다 — 속성은 무엇이 와도 받는다.
+NEXT_DATA_RE = r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>'
+
+# ── Fotmob API 서명(x-mas) ──────────────────────────
+# 2026-12부터 Fotmob API(/api/...)는 x-mas 헤더가 없으면 401(x-mas-rejected: missing)이다.
+# 운영 서버(cloudflare/fotmob-sign.js)와 같은 방식: 공개 앱 번들에서 서명 재료(foo·buildTime·비밀값)를
+# 읽어 md5(JSON(body) + 비밀값)로 서명한다. 재료는 Fotmob 배포마다 바뀌므로 실행할 때마다 번들에서 읽는다.
+_XMAS = None
+def _xmas_meta():
+    global _XMAS
+    if _XMAS:
+        return _XMAS
+    html = requests.get('https://www.fotmob.com/', headers=HEADERS, timeout=15).text
+    m = re.search(r'(?:src=|")((?:https://[a-z0-9.-]*fotmob\.com)?/_next/static/chunks/pages/_app-[^"\']+\.js)', html)
+    if not m:
+        raise RuntimeError('Fotmob 앱 번들 주소를 못 찾음')
+    path = re.sub(r'^https://[^/]+', '', m.group(1))
+    js = None
+    # 번들은 static.fotmob.com에 있지만 같은 경로를 www.fotmob.com도 준다 — 한쪽이 막히면 다른 쪽.
+    for u in ([m.group(1)] if m.group(1).startswith('http') else []) + ['https://www.fotmob.com' + path]:
+        try:
+            r = requests.get(u, headers=HEADERS, timeout=20)
+            if r.ok:
+                js = r.text
+                break
+        except requests.RequestException:
+            pass
+    if js is None:
+        raise RuntimeError('Fotmob 앱 번들을 못 받음')
+    b = re.search(r'foo:"(production:[^"]+)",buildTime:"(\d+)"', js)
+    k = re.search(r'JSON\.stringify\([A-Za-z_$][\w$]*\)[^a-f0-9]*([a-f0-9]{64})', js)
+    if not b or not k:
+        raise RuntimeError('Fotmob 서명 재료를 못 찾음(번들 구조 변경)')
+    _XMAS = {'foo': b.group(1), 'buildTime': b.group(2), 'secret': k.group(1)}
+    return _XMAS
+
+
+def fotmob_api_get(url, params=None, timeout=15):
+    """Fotmob API GET(x-mas 서명 포함). 서명의 url은 경로+쿼리 그대로여야 해서 쿼리를 직접 붙인다."""
+    full = url + ('?' + urlencode(params) if params else '')
+    sp = urlsplit(full)
+    meta = _xmas_meta()
+    body = {'url': sp.path + ('?' + sp.query if sp.query else ''), 'code': int(time.time() * 1000),
+            'foo': meta['foo'], 'buildTime': meta['buildTime']}
+    raw = json.dumps(body, separators=(',', ':'), ensure_ascii=False)
+    sig = hashlib.md5((raw + meta['secret']).encode('utf-8')).hexdigest().upper()
+    xmas = base64.b64encode(json.dumps({'body': body, 'signature': sig}, separators=(',', ':'),
+                                       ensure_ascii=False).encode('utf-8')).decode('ascii')
+    return requests.get(full, headers={**HEADERS, 'Accept': 'application/json', 'x-mas': xmas}, timeout=timeout)
+
 
 ARSENAL_TEAM_ID = 9825
 # 1군은 Fotmob 자체 스쿼드 "목록" 페이지가 안정적으로 유지되니 그대로 쓴다.
@@ -103,10 +158,7 @@ def _fotmob_search_players(term):
     """Fotmob 검색 API를 호출해서 type='player'인 제안만 리스트로 반환."""
     url = 'https://www.fotmob.com/api/data/search/suggest'
     try:
-        r = requests.get(
-            url, params={'hits': 10, 'lang': 'en', 'term': term},
-            headers={**HEADERS, 'Accept': 'application/json'}, timeout=10,
-        )
+        r = fotmob_api_get(url, {'hits': 10, 'lang': 'en', 'term': term}, timeout=10)
         if r.status_code != 200:
             return []
         groups = r.json()
@@ -158,7 +210,7 @@ def fetch_squad_for_team(team_id, team_slug):
         r = requests.get(url, headers=HEADERS, timeout=15)
         r.raise_for_status()
         m = re.search(
-            r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+            NEXT_DATA_RE,
             r.text, re.DOTALL
         )
         if not m:
@@ -288,7 +340,7 @@ def fetch_player(player_id, slug):
             print(f'  ❌ HTTP {r.status_code}')
             return None
         m = re.search(
-            r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+            NEXT_DATA_RE,
             r.text, re.DOTALL
         )
         if not m:
@@ -310,12 +362,7 @@ def fetch_player_stats_for_season(player_id, entry_id):
     """
     url = 'https://www.fotmob.com/api/data/playerStats'
     try:
-        r = requests.get(
-            url,
-            params={'playerId': player_id, 'seasonId': entry_id, 'isFirstSeason': 'false'},
-            headers={**HEADERS, 'Accept': 'application/json'},
-            timeout=15,
-        )
+        r = fotmob_api_get(url, {'playerId': player_id, 'seasonId': entry_id, 'isFirstSeason': 'false'})
         if r.status_code != 200:
             return None
         return r.json()

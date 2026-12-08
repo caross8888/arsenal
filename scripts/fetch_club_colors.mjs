@@ -4,12 +4,13 @@
 // 최종 표(주색·보조색·줄무늬)는 이 원자료를 보고 api/_career_data.js의 CLUB_COLORS로 정리한다.
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { CLUBS } from '../arsenal-dashboard/api/_career_data.js';
+import { fotmobFetch } from './_fotmob.mjs';
 
 const UA = {'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const getJSON = async (url, tries = 3) => {
   for(let i = 0; i < tries; i++){
-    try{ const r = await fetch(url, {headers: UA, signal: AbortSignal.timeout(15000)}); if(r.ok) return await r.json(); console.log('HTTP', r.status, url); }
+    try{ const r = await fotmobFetch(url, {headers: UA, signal: AbortSignal.timeout(15000)}); if(r.ok) return await r.json(); console.log('HTTP', r.status, url); }
     catch(e){ console.log('ERR', e.message, url); }
     await sleep(1500*(i+1));
   }

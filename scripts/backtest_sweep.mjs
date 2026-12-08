@@ -13,6 +13,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { PARAMS, scoreProbs, blendRatio, decayedForm, homeEdgeFrom, restFactor, lambdasFrom } from '../arsenal-dashboard/api/_predict.js';
+import { fotmobFetch } from './_fotmob.mjs';
 
 const leagueId = 47;
 // --seasons 2023/2024,2024/2025 로 튜닝에 쓸 시즌을 고른다. 계수를 고른 시즌과
@@ -29,7 +30,7 @@ async function seasonMatches(season){
   const file = path.join(CACHE_DIR, `l${leagueId}_${season.replace('/', '-')}.json`);
   if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
   const url = `https://www.fotmob.com/api/data/leagues?id=${leagueId}&season=${encodeURIComponent(season)}`;
-  const j = await (await fetch(url, {headers: HEADERS})).json();
+  const j = await (await fotmobFetch(url, {headers: HEADERS})).json();
   const all = ((j.fixtures || {}).allMatches) || [];
   const out = [];
   for(const m of all){
