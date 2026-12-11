@@ -15,6 +15,7 @@ import videos from '../arsenal-dashboard/api/videos.js';
 import {runSnapshots} from './snapshots.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {isFotmobHost, xmasFor, FOTMOB_UA} from './fotmob-sign.js';
+import {fotmobFailure} from './fotmob-diagnostics.js';
 
 const HANDLERS = {career, football, game, holidays, maintenance, match, news, pick, preview_ai, social, videos};
 
@@ -39,8 +40,8 @@ function countFetch(input, init){
     }
   } catch(_){}
 }
-function withUsage(ep, fn){
-  const st = {ep, kv: 0, ext: 0, fam: {}};
+function withUsage(ep, fn, trace = {}){
+  const st = {ep, kv: 0, ext: 0, fam: {}, ...trace};
   return usage.run(st, () => Promise.resolve().then(fn).finally(() => {
     if(st.kv) console.log({kvlog: 1, ep: st.ep, kv: st.kv, ext: st.ext, fam: st.fam});
   }));
@@ -76,6 +77,17 @@ function patchSelfFetch(env, host){
           headers.set('x-mas', xmas);
           headers.set('x-client-version', version);
           response = await outer(input, Object.assign({}, init, {headers}));
+        }
+        if(response.status === 401 || response.status === 403){
+          try {
+            const diagnostic = await fotmobFailure(response);
+            const st = usage.getStore();
+            console.warn({fotmobFailure: 1, ep: st?.ep, requestRay: st?.ray,
+              colo: st?.colo, host: u.host, path: u.pathname, version, ...diagnostic});
+            // 5G에서 재현한 요청 하나로 원본 차단 종류와 배포 반영을 확인한다.
+            st?.responseHeaders?.set('x-fotmob-failure', `${diagnostic.status}; ${diagnostic.kind}`);
+            if(diagnostic.upstreamRay) st?.responseHeaders?.set('x-fotmob-ray', diagnostic.upstreamRay);
+          } catch(_) { /* 진단 실패가 원래 응답을 바꾸지 않게 한다 */ }
         }
         return response;
       }
@@ -238,12 +250,15 @@ async function runHandler(request, url, name, handler, ctx, bg){
   const {res, headers, finished} = vercelRes();
   try {
     const req = vercelReq(request, url, await readBody(request));
-    const run = withUsage(epOf(name, req.query) + (bg ? ' (bg)' : ''), () => Promise.resolve(handler(req, res)).then(() => res.end()));
+    headers.set('x-api-revision', 'fotmob-diag-1');
+    const run = withUsage(epOf(name, req.query) + (bg ? ' (bg)' : ''), () => Promise.resolve(handler(req, res)).then(() => res.end()),
+      {ray: request.headers.get('cf-ray'), colo: request.cf?.colo, responseHeaders: headers});
     // 방문자가 응답 전에 떠나면(앱 닫기·탭 이동) Cloudflare는 Worker를 그 자리에서 끊는다. Vercel 함수는
     // 끝까지 돈다. 번역처럼 "외부 유료 호출 → KV 저장" 순서인 일은 저장 전에 끊기면 돈만 내고 결과를
     // 잃어서, 다음 방문 때 같은 글을 또 번역한다. waitUntil로 연결이 끊겨도 핸들러는 끝까지 돌게 한다.
     ctx?.waitUntil(run.catch(() => {}));
     const body = await Promise.race([finished, run.then(() => finished)]);
+    if(res.statusCode >= 400) headers.set('cache-control', 'no-store');
     return new Response(request.method === 'HEAD' ? null : body ?? null, {status: res.statusCode, headers});
   } catch(e){
     console.error(name, e && e.stack || e);
