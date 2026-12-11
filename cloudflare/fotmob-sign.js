@@ -14,9 +14,9 @@
 // git 배포 때 지워지므로(운영 사고 이력), 여기 상수로 두고 env가 있으면 그걸 우선한다.
 
 const FALLBACK_SECRET = (globalThis.process && globalThis.process.env && globalThis.process.env.FOTMOB_XMAS_SECRET)
-  || 'b0373f4d0743707732472d658ccc12ff7577eca80b90710e21b9b814883c99ea';
-const FALLBACK_BUILD_TIME = '1796391363542';
-const FALLBACK_CLIENT_VERSION = 'production:edf0a35fc44505537e6c0141bc19582a03ffb240';
+  || 'd6029e6f1b0ff5c317844850aec09a70b34135d07da8e2bd064e284002dce6e2';
+const FALLBACK_BUILD_TIME = '1796914851327';
+const FALLBACK_CLIENT_VERSION = 'production:993bcea91895ea2ed9853eb0ae246c5934cda9b0';
 export const FOTMOB_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
