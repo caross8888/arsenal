@@ -68,7 +68,13 @@ let meta = {secret: FALLBACK_SECRET, buildTime: FALLBACK_BUILD_TIME, version: FA
 async function loadMetadata(force = false){
   if(!force && Date.now() - meta.at < META_TTL) return meta;
   try {
-    const page = await nativeFetch('https://www.fotmob.com/', {headers: {'User-Agent': FOTMOB_UA}});
+    // force 갱신은 같은 URL을 다시 요청하면 Cloudflare/FotMob PoP의 오래된
+    // HTML·번들을 그대로 받을 수 있다. 특히 5G에서 다른 PoP를 타면 이 상태가
+    // 6시간 유지되어, 401 재시도도 같은 잘못된 x-mas 재료를 쓰게 된다.
+    const bust = `_xmas_meta=${Date.now()}`;
+    const page = await nativeFetch(`https://www.fotmob.com/?${bust}`, {
+      headers: {'User-Agent': FOTMOB_UA}, cache: 'no-store',
+    });
     if(!page.ok) throw new Error(`FotMob page ${page.status}`);
     const html = await page.text();
     // 번들 호스트는 바뀐다(2026-12에 www.fotmob.com → static.fotmob.com으로 옮겨 정규식이 못 찾고 옛 비밀값으로 서명해 전부 401이 났다).
@@ -79,7 +85,13 @@ async function loadMetadata(force = false){
     const bundlePath = path.replace(/^https:\/\/[^/]+/, '');
     let app = null;
     for(const u of [path.startsWith('http') ? path : `https://www.fotmob.com${path}`, `https://www.fotmob.com${bundlePath}`]){
-      try { app = await nativeFetch(u, {headers: {'User-Agent': FOTMOB_UA}}); if(app.ok) break; } catch(_) { app = null; }
+      try {
+        const sep = u.includes('?') ? '&' : '?';
+        app = await nativeFetch(`${u}${sep}${bust}`, {
+          headers: {'User-Agent': FOTMOB_UA}, cache: 'no-store',
+        });
+        if(app.ok) break;
+      } catch(_) { app = null; }
     }
     if(!app || !app.ok) throw new Error(`FotMob app ${app ? app.status : 'fetch failed'}`);
     const js = await app.text();
