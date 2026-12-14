@@ -53,6 +53,7 @@ const epOf = (name, query) => name + ((query && (query.type || query.a)) ? ':' +
 
 // 핸들러가 자기 사이트의 정적 파일(/data/players.json 등)을 fetch로 받는 곳이 있다. workers.dev에서
 // Worker가 자기 주소를 다시 부르면 막히므로, 같은 주소의 /api 밖 요청은 정적 파일 저장소(ASSETS)에서 바로 꺼낸다.
+const rawFetchForDiag = globalThis.fetch.bind(globalThis); // 진단에서 중계 없이 바로 부를 때
 let patched = false;
 function patchSelfFetch(env, host){
   if(patched) return;
@@ -302,6 +303,27 @@ function edgeOut(hit, state){
   return new Response(hit.body, {status: hit.status, headers: h});
 }
 
+// 폰에서 주소만 열어 Fotmob 차단을 확인하는 진단(/api/fotmob-diag) — 개발자 도구 없이 본문으로 보여 준다.
+// 실행 지역(Smart Placement로 접속 지역과 다를 수 있음)은 cdn-cgi/trace의 colo로, Fotmob은 직접·중계 두 갈래로 한 번씩 부른다.
+async function fotmobDiag(request, env){
+  const path = '/api/data/leagues?id=47';
+  const out = {version: 'fotmob-relay-1', entryColo: request.cf?.colo ?? null};
+  try { const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace')).text(); out.runColo = (t.match(/^colo=(.*)$/m) || [])[1] || null; } catch(e){ out.runColo = 'error ' + e.message; }
+  let headers;
+  try {
+    const {xmas, version} = await xmasFor(path);
+    headers = new Headers({'x-mas': xmas, 'x-client-version': version, 'User-Agent': FOTMOB_UA});
+    const direct = await rawFetchForDiag('https://www.fotmob.com' + path, {headers});
+    out.direct = direct.status; if(direct.status >= 400) out.directBlock = (await fotmobFailure(direct)).kind;
+  } catch(e){ out.direct = 'error ' + e.message; }
+  try {
+    const relayed = await relayFotmob(env, 'https://www.fotmob.com' + path, headers || new Headers());
+    out.relay = relayed ? relayed.status : 'no binding';
+    if(relayed && relayed.status >= 400) out.relayBlock = (await fotmobFailure(relayed)).kind;
+  } catch(e){ out.relay = 'error ' + e.message; }
+  return Response.json(out, {headers: {'cache-control': 'no-store'}});
+}
+
 export default {
   async scheduled(event, env, ctx){
     ctx.waitUntil(runCron(event.cron, env));
@@ -310,6 +332,7 @@ export default {
     const url = new URL(request.url);
     patchSelfFetch(env, url.host);
     const name = url.pathname.replace(/^\/api\//, '').replace(/\/+$/, '');
+    if(name === 'fotmob-diag') return fotmobDiag(request, env);
     const handler = HANDLERS[name];
     if(!handler) return Response.json({error: 'unknown endpoint'}, {status: 404});
     if(name === 'football' && url.searchParams.get('type') === 'home' && request.method === 'GET'){
