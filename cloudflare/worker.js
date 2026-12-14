@@ -16,6 +16,8 @@ import {runSnapshots} from './snapshots.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {isFotmobHost, xmasFor, FOTMOB_UA} from './fotmob-sign.js';
 import {fotmobFailure} from './fotmob-diagnostics.js';
+import {relayFotmob} from './fotmob-relay.js';
+export {FotmobRelay} from './fotmob-relay.js';
 
 const HANDLERS = {career, football, game, holidays, maintenance, match, news, pick, preview_ai, social, videos};
 
@@ -77,6 +79,18 @@ function patchSelfFetch(env, host){
           headers.set('x-mas', xmas);
           headers.set('x-client-version', version);
           response = await outer(input, Object.assign({}, init, {headers}));
+        }
+        // 지역 차단(실측: SIN에서 403) — 미국 동부 중계(Durable Object)로 한 번 더. 중계도 실패하면 아래 진단은 그 응답 기준.
+        if((response.status === 401 || response.status === 403) && (!init || !init.method || init.method === 'GET')){
+          try {
+            const relayed = await relayFotmob(env, u.toString(), headers);
+            if(relayed){
+              const st = usage.getStore();
+              console.warn({fotmobRelay: 1, ep: st?.ep, colo: st?.colo, path: u.pathname, from: response.status, to: relayed.status});
+              st?.responseHeaders?.set('x-fotmob-relay', `${response.status}->${relayed.status}`);
+              response = relayed;
+            }
+          } catch(_) { /* 중계 실패는 원래 응답을 그대로 둔다 */ }
         }
         if(response.status === 401 || response.status === 403){
           try {

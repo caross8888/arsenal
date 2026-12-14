@@ -40,6 +40,10 @@
   // 공용 데이터 파일(cloudflare/snapshots.js)을 올리는 R2 버킷 — 대시보드에서 만들고 data.coyg.co.kr에 연결,
   // CORS(GET, coyg.co.kr)와 캐시 규칙(호스트 data.coyg.co.kr → 캐시 대상)을 걸어 두었다.
   "r2_buckets": [{ "binding": "DATA", "bucket_name": "coyg-data" }],
+  // Fotmob 우회 중계(cloudflare/fotmob-relay.js) — Smart Placement로 Worker가 싱가포르(SIN)에서 돌 때 Fotmob이 403으로 막아서,
+  // 막힌 요청만 미국 동부(locationHint enam)에 고정된 Durable Object를 거쳐 다시 받는다. SQLite 방식이라 무료 플랜에서 쓸 수 있다.
+  "durable_objects": { "bindings": [{ "name": "FOTMOB_RELAY", "class_name": "FotmobRelay" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FotmobRelay"] }],
   "assets": {
     "directory": "./arsenal-dashboard/public",
     "binding": "ASSETS",
