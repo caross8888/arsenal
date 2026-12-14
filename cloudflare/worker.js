@@ -84,7 +84,7 @@ function patchSelfFetch(env, host){
         // 지역 차단(실측: SIN에서 403) — 미국 동부 중계(Durable Object)로 한 번 더. 중계도 실패하면 아래 진단은 그 응답 기준.
         if((response.status === 401 || response.status === 403) && (!init || !init.method || init.method === 'GET')){
           try {
-            const relayed = await relayFotmob(env, u.toString(), headers);
+            const relayed = await relayFotmob(env, u.toString());
             if(relayed){
               const st = usage.getStore();
               console.warn({fotmobRelay: 1, ep: st?.ep, colo: st?.colo, path: u.pathname, from: response.status, to: relayed.status});
@@ -307,7 +307,7 @@ function edgeOut(hit, state){
 // 실행 지역(Smart Placement로 접속 지역과 다를 수 있음)은 cdn-cgi/trace의 colo로, Fotmob은 직접·중계 두 갈래로 한 번씩 부른다.
 async function fotmobDiag(request, env){
   const path = '/api/data/leagues?id=47';
-  const out = {version: 'fotmob-relay-1', entryColo: request.cf?.colo ?? null};
+  const out = {version: 'fotmob-relay-2', entryColo: request.cf?.colo ?? null};
   try { const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace')).text(); out.runColo = (t.match(/^colo=(.*)$/m) || [])[1] || null; } catch(e){ out.runColo = 'error ' + e.message; }
   let headers;
   try {
@@ -317,7 +317,7 @@ async function fotmobDiag(request, env){
     out.direct = direct.status; if(direct.status >= 400) out.directBlock = (await fotmobFailure(direct)).kind;
   } catch(e){ out.direct = 'error ' + e.message; }
   try {
-    const relayed = await relayFotmob(env, 'https://www.fotmob.com' + path, headers || new Headers());
+    const relayed = await relayFotmob(env, 'https://www.fotmob.com' + path);
     out.relay = relayed ? relayed.status : 'no binding';
     if(relayed && relayed.status >= 400) out.relayBlock = (await fotmobFailure(relayed)).kind;
   } catch(e){ out.relay = 'error ' + e.message; }
