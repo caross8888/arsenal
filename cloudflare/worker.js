@@ -53,6 +53,9 @@ const epOf = (name, query) => name + ((query && (query.type || query.a)) ? ':' +
 
 // 핸들러가 자기 사이트의 정적 파일(/data/players.json 등)을 fetch로 받는 곳이 있다. workers.dev에서
 // Worker가 자기 주소를 다시 부르면 막히므로, 같은 주소의 /api 밖 요청은 정적 파일 저장소(ASSETS)에서 바로 꺼낸다.
+// Fotmob이 이 인스턴스(실행 지역)에서 막혀 중계로 받았으면, RELAY_HOLD_MS 동안은 직접 호출 없이 바로 중계로 보낸다. 지나면 직접부터 다시 시도.
+const RELAY_HOLD_MS = 10 * 60 * 1000;
+let relayUntil = 0;
 const rawFetchForDiag = globalThis.fetch.bind(globalThis); // 진단에서 중계 없이 바로 부를 때
 let patched = false;
 function patchSelfFetch(env, host){
@@ -68,6 +71,15 @@ function patchSelfFetch(env, host){
       // 대신 여기 한 곳). 응답의 x-client-version을 받아 다음 서명에 쓸 버전을 최신으로 유지한다.
       if(isFotmobHost(u.host)){
         const path = u.pathname + u.search;
+        const isGet = !init || !init.method || init.method === 'GET';
+        // 이 인스턴스가 최근 막혔으면(relayUntil 안) 막힐 직접 호출을 건너뛰고 바로 중계로 — 매 요청 403 한 번씩 버리던 것.
+        if(isGet && Date.now() < relayUntil){
+          try {
+            const relayed = await relayFotmob(env, u.toString());
+            if(relayed && relayed.status < 400){ usage.getStore()?.responseHeaders?.set('x-fotmob-relay', 'direct-skip->' + relayed.status); return relayed; }
+          } catch(_) {}
+          relayUntil = 0; // 중계도 안 되면 다시 직접부터
+        }
         let {xmas, version} = await xmasFor(path);
         const headers = new Headers((init && init.headers) || (typeof input !== 'string' && input.headers) || undefined);
         headers.set('x-mas', xmas);
@@ -86,6 +98,7 @@ function patchSelfFetch(env, host){
           try {
             const relayed = await relayFotmob(env, u.toString());
             if(relayed){
+              if(relayed.status < 400) relayUntil = Date.now() + RELAY_HOLD_MS;
               const st = usage.getStore();
               console.warn({fotmobRelay: 1, ep: st?.ep, colo: st?.colo, path: u.pathname, from: response.status, to: relayed.status});
               st?.responseHeaders?.set('x-fotmob-relay', `${response.status}->${relayed.status}`);
@@ -307,7 +320,7 @@ function edgeOut(hit, state){
 // 실행 지역(Smart Placement로 접속 지역과 다를 수 있음)은 cdn-cgi/trace의 colo로, Fotmob은 직접·중계 두 갈래로 한 번씩 부른다.
 async function fotmobDiag(request, env){
   const path = '/api/data/leagues?id=47';
-  const out = {version: 'fotmob-relay-2', entryColo: request.cf?.colo ?? null};
+  const out = {version: 'fotmob-relay-3', entryColo: request.cf?.colo ?? null};
   try { const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace')).text(); out.runColo = (t.match(/^colo=(.*)$/m) || [])[1] || null; } catch(e){ out.runColo = 'error ' + e.message; }
   let headers;
   try {
