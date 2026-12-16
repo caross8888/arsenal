@@ -16,6 +16,8 @@ import {runSnapshots} from './snapshots.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {isFotmobHost, xmasFor, FOTMOB_UA} from './fotmob-sign.js';
 import {fotmobFailure} from './fotmob-diagnostics.js';
+import {relayFotmob} from './fotmob-relay.js';
+export {FotmobRelay} from './fotmob-relay.js';
 
 const HANDLERS = {career, football, game, holidays, maintenance, match, news, pick, preview_ai, social, videos};
 
@@ -51,6 +53,10 @@ const epOf = (name, query) => name + ((query && (query.type || query.a)) ? ':' +
 
 // 핸들러가 자기 사이트의 정적 파일(/data/players.json 등)을 fetch로 받는 곳이 있다. workers.dev에서
 // Worker가 자기 주소를 다시 부르면 막히므로, 같은 주소의 /api 밖 요청은 정적 파일 저장소(ASSETS)에서 바로 꺼낸다.
+// Fotmob이 이 인스턴스(실행 지역)에서 막혀 중계로 받았으면, RELAY_HOLD_MS 동안은 직접 호출 없이 바로 중계로 보낸다. 지나면 직접부터 다시 시도.
+const RELAY_HOLD_MS = 10 * 60 * 1000;
+let relayUntil = 0;
+const rawFetchForDiag = globalThis.fetch.bind(globalThis); // 진단에서 중계 없이 바로 부를 때
 let patched = false;
 function patchSelfFetch(env, host){
   if(patched) return;
@@ -65,6 +71,15 @@ function patchSelfFetch(env, host){
       // 대신 여기 한 곳). 응답의 x-client-version을 받아 다음 서명에 쓸 버전을 최신으로 유지한다.
       if(isFotmobHost(u.host)){
         const path = u.pathname + u.search;
+        const isGet = !init || !init.method || init.method === 'GET';
+        // 이 인스턴스가 최근 막혔으면(relayUntil 안) 막힐 직접 호출을 건너뛰고 바로 중계로 — 매 요청 403 한 번씩 버리던 것.
+        if(isGet && Date.now() < relayUntil){
+          try {
+            const relayed = await relayFotmob(env, u.toString());
+            if(relayed && relayed.status < 400){ usage.getStore()?.responseHeaders?.set('x-fotmob-relay', 'direct-skip->' + relayed.status); return relayed; }
+          } catch(_) {}
+          relayUntil = 0; // 중계도 안 되면 다시 직접부터
+        }
         let {xmas, version} = await xmasFor(path);
         const headers = new Headers((init && init.headers) || (typeof input !== 'string' && input.headers) || undefined);
         headers.set('x-mas', xmas);
@@ -77,6 +92,19 @@ function patchSelfFetch(env, host){
           headers.set('x-mas', xmas);
           headers.set('x-client-version', version);
           response = await outer(input, Object.assign({}, init, {headers}));
+        }
+        // 지역 차단(실측: SIN에서 403) — 미국 동부 중계(Durable Object)로 한 번 더. 중계도 실패하면 아래 진단은 그 응답 기준.
+        if((response.status === 401 || response.status === 403) && (!init || !init.method || init.method === 'GET')){
+          try {
+            const relayed = await relayFotmob(env, u.toString());
+            if(relayed){
+              if(relayed.status < 400) relayUntil = Date.now() + RELAY_HOLD_MS;
+              const st = usage.getStore();
+              console.warn({fotmobRelay: 1, ep: st?.ep, colo: st?.colo, path: u.pathname, from: response.status, to: relayed.status});
+              st?.responseHeaders?.set('x-fotmob-relay', `${response.status}->${relayed.status}`);
+              response = relayed;
+            }
+          } catch(_) { /* 중계 실패는 원래 응답을 그대로 둔다 */ }
         }
         if(response.status === 401 || response.status === 403){
           try {
@@ -288,6 +316,27 @@ function edgeOut(hit, state){
   return new Response(hit.body, {status: hit.status, headers: h});
 }
 
+// 폰에서 주소만 열어 Fotmob 차단을 확인하는 진단(/api/fotmob-diag) — 개발자 도구 없이 본문으로 보여 준다.
+// 실행 지역(Smart Placement로 접속 지역과 다를 수 있음)은 cdn-cgi/trace의 colo로, Fotmob은 직접·중계 두 갈래로 한 번씩 부른다.
+async function fotmobDiag(request, env){
+  const path = '/api/data/leagues?id=47';
+  const out = {version: 'fotmob-relay-3', entryColo: request.cf?.colo ?? null};
+  try { const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace')).text(); out.runColo = (t.match(/^colo=(.*)$/m) || [])[1] || null; } catch(e){ out.runColo = 'error ' + e.message; }
+  let headers;
+  try {
+    const {xmas, version} = await xmasFor(path);
+    headers = new Headers({'x-mas': xmas, 'x-client-version': version, 'User-Agent': FOTMOB_UA});
+    const direct = await rawFetchForDiag('https://www.fotmob.com' + path, {headers});
+    out.direct = direct.status; if(direct.status >= 400) out.directBlock = (await fotmobFailure(direct)).kind;
+  } catch(e){ out.direct = 'error ' + e.message; }
+  try {
+    const relayed = await relayFotmob(env, 'https://www.fotmob.com' + path);
+    out.relay = relayed ? relayed.status : 'no binding';
+    if(relayed && relayed.status >= 400) out.relayBlock = (await fotmobFailure(relayed)).kind;
+  } catch(e){ out.relay = 'error ' + e.message; }
+  return Response.json(out, {headers: {'cache-control': 'no-store'}});
+}
+
 export default {
   async scheduled(event, env, ctx){
     ctx.waitUntil(runCron(event.cron, env));
@@ -296,6 +345,7 @@ export default {
     const url = new URL(request.url);
     patchSelfFetch(env, url.host);
     const name = url.pathname.replace(/^\/api\//, '').replace(/\/+$/, '');
+    if(name === 'fotmob-diag') return fotmobDiag(request, env);
     const handler = HANDLERS[name];
     if(!handler) return Response.json({error: 'unknown endpoint'}, {status: 404});
     if(name === 'football' && url.searchParams.get('type') === 'home' && request.method === 'GET'){
