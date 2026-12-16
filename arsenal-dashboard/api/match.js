@@ -1,5 +1,6 @@
 // api/match.js — ESPN 경기 상세
-import { espnToMatch, espnH2h, espnRecentForm } from '../public/live/espn-match.js';
+import { espnToMatch } from '../public/live/espn-match.js';
+import { PA, PA_COMP, EURO_LEAGUES, paGet, leagueList, isOurs, currentSeason, posGroupOf, h2hFromLists } from './_pitch.js';
 const SLUG_MAP = {
   PL:  'eng.1',
   UCL: 'uefa.champions',
@@ -70,53 +71,7 @@ async function kvSet(key, data, ttlSec){
   } catch(_){}
 }
 
-const FOTMOB_HEADERS = {
-  'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-};
-
-// 일정 목록이 Fotmob 기반으로 바뀌면서 경기 id도 Fotmob 것(7자리)이 넘어온다.
-// ESPN id(9자리)와 체계가 달라 그대로는 조회가 안 되므로, Fotmob id로 날짜와
-// 양 팀 이름을 알아낸 뒤 그 날짜의 ESPN 스코어보드에서 같은 경기를 찾아
-// ESPN id로 환산한다. 상세 데이터 자체를 Fotmob으로 옮기더라도 이 경로는
-// ESPN 폴백용으로 계속 쓰인다.
-async function resolveEspnIdFromFotmob(fotmobId){
-  const r = await fetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${fotmobId}`,
-    {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(8000)});
-  if(!r.ok) return null;
-  const d = await r.json();
-  const g = d.general || {};
-  const utc = g.matchTimeUTCDate || g.matchTimeUTC;
-  if(!utc) return null;
-  const dateStr = new Date(utc).toISOString().slice(0,10).replace(/-/g,'');
-  // 악센트는 떼고 비교("München" → "munchen")
-  const norm = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z]/g,'');
-  const fmNames = [norm(g.homeTeam?.name), norm(g.awayTeam?.name)];
-
-  const sr = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates=${dateStr}&limit=1000`,
-    {headers: {'User-Agent':'Mozilla/5.0'}, signal: AbortSignal.timeout(8000)});
-  if(!sr.ok) return null;
-  const sj = await sr.json();
-  // Fotmob 이름은 풀네임("Manchester City"), ESPN shortDisplayName은 축약형
-  // ("Man City")이라 축약형 하나로만 비교하면 PL 경기 대부분이 안 맞았다 —
-  // ESPN 쪽 이름 후보(축약·풀네임·name) 중 하나라도 같으면 같은 팀으로 본다.
-  const namesOf = c => new Set([c.team?.shortDisplayName, c.team?.displayName, c.team?.name].map(norm).filter(Boolean));
-  const evs = (sj.events || []).map(e => ({id: e.id, cs: (e.competitions?.[0]?.competitors || []).map(namesOf)})).filter(e => e.cs.length === 2);
-  for(const e of evs){
-    if(fmNames.every(n => e.cs.some(set => set.has(n)))) return e.id;
-  }
-  // 정확히 같은 이름이 없으면 한쪽이 다른 쪽을 품는 경우까지 — 현지어 표기가
-  // 다른 팀(Fotmob "Bayern München" ↔ ESPN "Bayern Munich"/"Bayern"). 같은 날짜의
-  // 스코어보드 안에서만 찾고, 짧은 조각(4자 미만)은 안 쓴다.
-  const loose = (n, set) => [...set].some(c => c === n || (c.length >= 4 && n.length >= 4 && (n.includes(c) || c.includes(n))));
-  for(const e of evs){
-    if(fmNames.every(n => e.cs.some(set => loose(n, set)))) return e.id;
-  }
-  return null;
-}
-
-// Fotmob 없이 ESPN id를 찾는다 — 리더보드 라운드(FPL 일정)처럼 Fotmob 경기 id가
-// 아닌 항목은 날짜·양 팀 이름만 들고 온다. 위 resolveEspnIdFromFotmob의 이름 매칭을
-// 그대로 쓰되, 날짜·이름을 Fotmob 대신 호출자가 넘긴 메타에서 받는다.
+// 날짜·양 팀 이름으로 ESPN 경기 id를 찾는다 — ESPN 폴백(옛 Fotmob id·FPL 일정)과 라이브 코멘트(ESPN만 준다)에 쓴다.
 // FPL 팀 이름과 ESPN 표기가 다른 경우(정규화 후) — 한쪽을 상대 표기로도 비교한다.
 const META_TEAM_ALIAS = {
   spurs: ['tottenham', 'tottenhamhotspur'],
@@ -164,7 +119,7 @@ async function resolveEspnIdFromMeta(dateISO, homeName, awayName){
   return null;
 }
 
-// ── Fotmob 경기 상세 ─────────────────────────────────────────
+// ── 팀 스탯 라벨(PitchAPI /stats가 Fotmob과 같은 영문 제목을 준다) ─────────
 // ESPN엔 없는 xG·큰 기회·박스 내 터치·선수 평점이 여기서 들어온다.
 // 출력 모양은 아래 ESPN 경로와 동일하게 맞춘다 — 프론트가 둘을 구분하지 않도록.
 const FM_STAT_LABEL = {
@@ -208,250 +163,173 @@ function fmStatWinner(label, hv, av){
   return FM_LOWER_IS_BETTER.has(label) ? (h < a ? 'home' : 'away') : (h > a ? 'home' : 'away');
 }
 
-async function buildFromFotmob(matchId){
-  const r = await fetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${matchId}`,
-    {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(9000)});
-  if(!r.ok) return null;
-  const d = await r.json();
-  const general = d.general || {};
-  const header = d.header || {};
-  const content = d.content || {};
-  const mf = content.matchFacts || {};
-  if(!general.matchId) return null;
-
-  const teamsArr = header.teams || [];
-  const crest = id => id ? `https://images.fotmob.com/image_resources/logo/teamlogo/${id}.png` : null;
-  // teamColors는 {darkMode:{home,away}, lightMode:{...}} 형태로 중첩돼 있다 —
-  // 예전엔 colors[side]로 바로 꺼내다 undefined가 나와서 피치 유니폼 색이
-  // 통째로 빠졌다. 앱이 다크 기준이라 darkMode를 쓰고 lightMode로 폴백한다.
-  const colors = general.teamColors || {};
-  const colorOf = side => colors.darkMode?.[side] || colors.lightMode?.[side] || null;
-  const mkTeam = (t, side) => ({
-    id: t?.id != null ? String(t.id) : null,
-    name: t?.name || '',
-    crest: crest(t?.id),
-    score: typeof t?.score === 'number' ? t.score : null,
-    stats: {},
-    color: colorOf(side),
-    alternateColor: null,
-  });
-  const home = mkTeam(teamsArr[0], 'home');
-  const away = mkTeam(teamsArr[1], 'away');
+// ── PitchAPI 경기 상세(m_… id) ────────────────────────────────────────────
+// Fotmob matchDetails 한 번에 들어 있던 것을 PitchAPI 7개 엔드포인트로 모은다(정보·팀 스탯·선수·라인업·이벤트·
+// 모멘텀·상대전적 — 예정 경기는 정보·라인업·상대전적만). 팀 스탯 제목·키가 Fotmob과 같아서 FM_STAT_LABEL을
+// 그대로 쓴다. 팀 색은 PitchAPI에 없어 null(화면 기본색). 최근 폼은 리그 경기 목록(PL·유럽대항전)에서 만든다.
+const PA_STAT = (p, key) => {
+  for(const g of (p?.stats || [])) for(const [title, v] of Object.entries(g.stats || {})) if(v && (v.key === key || title === key)) return v.stat?.value;
+  return undefined;
+};
+const PA_STATUS = {not_started: 'Scheduled', started: 'In Progress', finished: 'Full Time'};
+async function formFromLists(teamIds, beforeIso){
+  const lgs = [PA.PL, ...EURO_LEAGUES];
+  const lists = await Promise.all(lgs.map(lg => leagueList(lg, currentSeason(), {maxAgeMs: 30 * 60 * 1000}).catch(() => [])));
+  const before = beforeIso ? Date.parse(beforeIso) : Date.now();
+  return teamIds.map(tid => {
+    const ms = [];
+    lists.forEach((l, i) => l.forEach(m => { if(m.st === 'F' && isOurs(m, tid.id) && Date.parse(m.t) < before) ms.push({m, lg: lgs[i]}); }));
+    ms.sort((a, b) => Date.parse(a.m.t) - Date.parse(b.m.t));
+    const events = ms.slice(-5).map(({m, lg}) => {
+      const home = m.h.id === tid.id, gf = home ? m.sh : m.sa, ga = home ? m.sa : m.sh;
+      const opp = home ? m.a : m.h;
+      return {date: m.t, opponent: {name: opp.n, crest: opp.img || null}, isHome: home,
+        score: `${m.sh}-${m.sa}`, result: gf > ga ? 'W' : gf < ga ? 'L' : 'D', competition: PA_COMP[lg].name};
+    });
+    return events.length ? {teamId: tid.id, teamName: tid.name, events} : null;
+  }).filter(Boolean);
+}
+async function buildFromPitch(matchId){
+  const info = await paGet(`/matches/${matchId}`, {ms: 8000});
+  if(!info || !info.home_team) return null;
+  const status = PA_STATUS[info.status] || 'Scheduled';
+  const played = status !== 'Scheduled';
+  const opt = p => paGet(p, {ms: 8000}).catch(() => null);
+  const [st, pl, lu, ev, mo, h2h0] = await Promise.all([
+    played ? opt(`/matches/${matchId}/stats`) : null,
+    played ? opt(`/matches/${matchId}/players`) : null,
+    opt(`/matches/${matchId}/lineups`),
+    played ? opt(`/matches/${matchId}/events`) : null,
+    played ? opt(`/matches/${matchId}/momentum`) : null,
+    opt(`/matches/${matchId}/h2h`),
+  ]);
+  let h2hRaw = h2h0;
+  const mkTeam = (t, score) => ({id: t.id, name: t.name || '', crest: t.image_url || null,
+    score: played && typeof score === 'number' ? score : null, stats: {}, color: null, alternateColor: null});
+  const home = mkTeam(info.home_team, info.score_home), away = mkTeam(info.away_team, info.score_away);
+  const sideOf = tid => tid === home.id ? 'home' : 'away';
 
   // ── 팀 스탯 ──
-  const groups = content.stats?.Periods?.All?.stats || [];
   const teamStats = [];
-  for(const grp of groups){
-    const cat = FM_GROUP_LABEL[grp.title] || grp.title || '';
-    for(const it of (grp.stats || [])){
-      const vals = it.stats || [];
-      const hv = vals[0], av = vals[1];
-      if(hv == null || av == null) continue;          // 그룹 헤더 행(값이 null)
+  const allPeriod = ((st && st.periods) || []).find(p => p.period === 'All') || ((st && st.periods) || [])[0];
+  for(const grp of ((allPeriod && allPeriod.groups) || [])){
+    const cat = FM_GROUP_LABEL[grp.group_name] || grp.group_name || '';
+    for(const it of (grp.items || [])){
+      const hv = it.home, av = it.away;
+      if(hv == null || av == null) continue;
       const label = FM_STAT_LABEL[it.title] || it.title;
-      if(!label) continue;
+      if(!label || home.stats[label] != null) continue;   // 주요 스탯과 그룹에 같은 항목이 두 번 온다
       const hs = fmFormatStat(label, hv), as_ = fmFormatStat(label, av);
       teamStats.push({label, cat, home: hs, away: as_, better: fmStatWinner(label, hv, av)});
-      home.stats[label] = hs;
-      away.stats[label] = as_;
+      home.stats[label] = hs; away.stats[label] = as_;
     }
   }
 
-  // ── 이벤트(골/퇴장) ──
-  const events = [];
-  for(const ev of (mf.events?.events || [])){
-    const type = String(ev.type || '');
-    const isGoal = type === 'Goal';
-    const isRed = type === 'Card' && /red/i.test(String(ev.card || ''));
-    if(!isGoal && !isRed) continue;
-    const own = /own/i.test(String(ev.goalDescription || ''));
-    const pen = /penalty/i.test(String(ev.goalDescription || ''));
-    const added = ev.overloadTime ? `+${ev.overloadTime}` : '';
-    events.push({
-      minute: `${ev.time}${added}'`,
-      type: own ? 'own_goal' : pen ? 'pen_goal' : isGoal ? 'goal' : 'red_card',
-      player: ev.nameStr || ev.player?.name || '',
-      homeAway: ev.isHome ? 'home' : 'away',
-    });
+  // ── 이벤트(골/퇴장)·교체·카드 ──
+  const evs = (ev && ev.events) || [];
+  const minuteOf = e => `${e.minute}${e.minute_added ? '+' + e.minute_added : ''}'`;
+  const isShootout = e => /penalt|shoot/i.test(String(e.period || ''));
+  const events = [], cards = {}, swap = {}, subMin = {};
+  const shirt = {};
+  for(const s of ['home', 'away']) for(const p of [...((lu && lu[s] && lu[s].starters) || []), ...((lu && lu[s] && lu[s].subs) || [])]) shirt[p.player_id] = p.shirt_number;
+  for(const e of evs){
+    const t = String(e.event_type || ''), pid = e.player && e.player.id;
+    if(isShootout(e)) continue;
+    if(t === 'goal' || t === 'owngoal' || /^goal/.test(t)){
+      events.push({minute: minuteOf(e), type: e.is_own_goal ? 'own_goal' : e.is_penalty ? 'pen_goal' : 'goal',
+        player: (e.player && e.player.name) || '', homeAway: sideOf(e.team_id)});
+    } else if(/red/i.test(t)){
+      events.push({minute: minuteOf(e), type: 'red_card', player: (e.player && e.player.name) || '', homeAway: sideOf(e.team_id)});
+    }
+    if(pid && /yellow|red/i.test(t)){
+      const c = cards[pid] = cards[pid] || {yellow: 0, red: 0};
+      if(/red/i.test(t)) c.red++; else c.yellow++;
+    }
+    if(t === 'substitution' && pid && e.sub_in_player){
+      const inId = e.sub_in_player.id;
+      const mk = (id, name) => ({name, jersey: shirt[id] != null ? String(shirt[id]) : ''});
+      swap[pid] = mk(inId, e.sub_in_player.name); swap[inId] = mk(pid, e.player.name);
+      subMin[pid] = {out: minuteOf(e)}; subMin[inId] = {in: minuteOf(e)};
+    }
   }
+  // 승부차기 — 이벤트의 period로 구분(PitchAPI 표기 미확인: 없으면 null)
+  const kicks = evs.filter(isShootout);
+  const shootout = kicks.length ? {
+    score: null,
+    kicks: kicks.map(e => ({side: sideOf(e.team_id), player: (e.player && e.player.name) || '', scored: /goal/i.test(e.event_type) && !/miss/i.test(e.event_type), score: null})),
+  } : null;
 
   // ── 선수 ──
-  // 개별 스탯은 lineup이 아니라 playerStats에 들어있어서 id로 합친다.
-  const psById = content.playerStats || {};
-  // 교체 상대(누구와 바뀌었는지)는 Substitution 이벤트의 swap 배열에만 있다 —
-  // swap[0]이 투입, swap[1]이 아웃(라인업의 subIn/subOut 기록과 대조해 확인).
-  // 선수 id → 상대 선수 {name, jersey}로 만들어 둔다.
-  const shirtById = {};
-  for(const side of ['homeTeam','awayTeam']){
-    const t = content.lineup?.[side] || {};
-    for(const p of [...(t.starters||[]), ...(t.subs||[])]) shirtById[String(p.id)] = p.shirtNumber;
-  }
-  const swapPartner = {};
-  for(const ev of (mf.events?.events || [])){
-    if(String(ev.type) !== 'Substitution') continue;
-    const [inP, outP] = ev.swap || [];
-    if(!inP || !outP) continue;
-    const mk = q => ({name: q.name, jersey: shirtById[String(q.id)] != null ? String(shirtById[String(q.id)]) : ''});
-    swapPartner[String(outP.id)] = mk(inP);   // 나간 선수 → 들어온 선수
-    swapPartner[String(inP.id)]  = mk(outP);  // 들어온 선수 → 나간 선수
-  }
-
-  // 카드는 playerStats에 없고 이벤트에만 있어서 선수별로 집계해둔다.
-  const cardsByPlayer = {};
-  for(const ev of (mf.events?.events || [])){
-    if(String(ev.type) !== 'Card') continue;
-    const pid = String(ev.player?.id || '');
-    if(!pid) continue;
-    if(!cardsByPlayer[pid]) cardsByPlayer[pid] = {yellow: 0, red: 0};
-    if(/red/i.test(String(ev.card || ''))) cardsByPlayer[pid].red++;
-    else cardsByPlayer[pid].yellow++;
-  }
-  // 항목에 따라 key가 비어있는 것도 있어서(예: Shots on target) 영문 title로도 찾는다
-  const statVal = (p, keyOrTitle) => {
-    for(const grp of (p?.stats || [])){
-      for(const [title, v] of Object.entries(grp.stats || {})){
-        if(v?.key === keyOrTitle || title === keyOrTitle) return v?.stat?.value;
-      }
-    }
-    return undefined;
-  };
+  const psById = {};
+  (Array.isArray(pl) ? pl : []).forEach(r => { if(r.player) psById[r.player.id] = r; });
   const mapPlayer = (p, starter) => {
-    const ps = psById[String(p.id)];
-    const subEv = (p.performance?.substitutionEvents || []);
-    const subIn = subEv.find(e => e.type === 'subIn');
-    const subOut = subEv.find(e => e.type === 'subOut');
-    const v = p.verticalLayout || {};
+    const ps = psById[p.player_id];
+    const sm = subMin[p.player_id] || {};
+    const pg = posGroupOf(p.position_id);
     return {
-      name: p.name,
-      jersey: p.shirtNumber != null ? String(p.shirtNumber) : '',
-      // Fotmob은 포지션을 숫자로 준다(0=GK,1=DF,2=MF,3=FW). 프론트 getPosBadge가
-      // GK/DF/MF/FW 문자열을 그대로 인식하므로 여기서 환산해 넘긴다.
-      position: FM_POS_BY_ID[p.usualPlayingPositionId] || '',
-      starter,
-      formationPlace: null,
-      // Fotmob은 포메이션 슬롯 번호 대신 정규화 좌표를 준다 — 프론트가 이걸
-      // 그대로 쓰면 FORM_MAP에 없는 대형도 그릴 수 있다.
-      layout: (starter && v.x != null) ? {x: v.x, y: v.y} : null,
-      // lineup의 rating은 소수 1자리로 반올림된 값이고, playerStats에 2자리
-      // 원본(8.39)이 있다. 최고평점자를 가릴 때 1자리로는 동점이 잦아서
-      // 정밀한 쪽을 쓴다 — 화면에는 어차피 1자리로 표시한다.
-      rating: statVal(ps, 'FotMob rating') ?? p.performance?.rating ?? null,
-      subbedOut: !!subOut,
-      subbedIn: !!subIn,
-      subTime: subIn ? `${subIn.time}'` : subOut ? `${subOut.time}'` : null,
-      subFor: swapPartner[String(p.id)] || null,
+      name: p.name, jersey: p.shirt_number != null ? String(p.shirt_number) : '',
+      position: pg != null ? ['GK', 'DF', 'MF', 'FW'][pg] : '',
+      starter, formationPlace: null,
+      // 세로 피치 좌표 — pitch_x는 깊이(GK 0.1 → FW 0.87), pitch_y는 가로(오른쪽 0.88 → 왼쪽 0.13)
+      layout: starter && (p.pitch_x || p.pitch_y) ? {x: 1 - p.pitch_y, y: p.pitch_x} : null,
+      rating: PA_STAT(ps, 'rating_title') ?? null,
+      subbedOut: !!sm.out, subbedIn: !!sm.in, subTime: sm.in || sm.out || null,
+      subFor: swap[p.player_id] || null,
       stats: {
-        goals: statVal(ps, 'goals'),
-        assists: statVal(ps, 'assists'),
-        shots: statVal(ps, 'total_shots'),
-        shotsOnTarget: statVal(ps, 'Shots on target'),
-        fouls: statVal(ps, 'fouls'),
-        yellowCards: cardsByPlayer[String(p.id)]?.yellow,
-        redCards: cardsByPlayer[String(p.id)]?.red,
+        goals: PA_STAT(ps, 'goals'), assists: PA_STAT(ps, 'assists'),
+        shots: PA_STAT(ps, 'total_shots'), shotsOnTarget: PA_STAT(ps, 'ShotsOnTarget'),
+        fouls: PA_STAT(ps, 'fouls'),
+        yellowCards: cards[p.player_id]?.yellow, redCards: cards[p.player_id]?.red,
       },
     };
   };
-  const sidePlayers = side => {
-    const t = content.lineup?.[side] || {};
-    return [
-      ...(t.starters || []).map(p => mapPlayer(p, true)),
-      ...(t.subs || []).map(p => mapPlayer(p, false)),
-    ].filter(p => p.name);
+  const side = s => {
+    const t = (lu && lu[s]) || {};
+    return [...(t.starters || []).map(p => mapPlayer(p, true)), ...(t.subs || []).map(p => mapPlayer(p, false))].filter(p => p.name);
   };
-  const players = {
-    home: sidePlayers('homeTeam'),
-    away: sidePlayers('awayTeam'),
-    homeFormation: content.lineup?.homeTeam?.formation || '',
-    awayFormation: content.lineup?.awayTeam?.formation || '',
-  };
+  const players = {home: side('home'), away: side('away'),
+    homeFormation: (lu && lu.home && lu.home.formation) || '', awayFormation: (lu && lu.away && lu.away.formation) || ''};
 
-  // ── 상대 전적 ──
-  const h2hRaw = content.h2h || {};
-  // 최상위 finished는 항상 false로 오고 실제 값은 status.finished에 있다.
-  // 배열은 최신순이라 앞에서부터 5개를 집으면 최근 맞대결이 된다.
-  const h2hMatches = (h2hRaw.matches || []).filter(m => m.status?.finished).slice(0, 5);
-  const h2h = h2hMatches.length ? {
-    summary: Array.isArray(h2hRaw.summary) ? `${h2hRaw.summary[0]}승 ${h2hRaw.summary[1]}무 ${h2hRaw.summary[2]}패` : '',
+  // ── 상대 전적(두 팀 기준 통산 + 최근 5경기) ──
+  // PitchAPI /h2h는 끝난 경기에만 값이 있어서, 비면 리그 목록(이번·직전 시즌)으로 만든다
+  if(!h2hRaw || !h2hRaw.total_matches) h2hRaw = await h2hFromLists(home.id, away.id, info.time_utc).catch(() => h2hRaw);
+  const rec = ((h2hRaw && h2hRaw.recent_matches) || []).filter(m => m.finished && m.time_utc !== info.time_utc).slice(0, 5);
+  const crestOf = t => (t && (t.id === home.id ? home.crest : t.id === away.id ? away.crest : t.image_url)) || null;
+  const h2h = rec.length ? {
+    summary: h2hRaw.total_matches ? `${h2hRaw.home_wins}승 ${h2hRaw.draws}무 ${h2hRaw.away_wins}패` : '',
     seriesScore: '',
-    events: h2hMatches.map(m => {
-      const [hs, as_] = String(m.status?.scoreStr || '').split(' - ');
-      return {
-        date: m.time?.utcTime || null,
-        homeTeam: {id: String(m.home?.id), name: m.home?.name, crest: crest(m.home?.id)},
-        awayTeam: {id: String(m.away?.id), name: m.away?.name, crest: crest(m.away?.id)},
-        homeScore: hs ?? null, awayScore: as_ ?? null,
-      };
-    }),
-  } : null;
-
-  // ── 최근 5경기 폼 ──
-  const recentForm = (mf.teamForm || []).map((formArr, i) => {
-    const t = teamsArr[i] || {};
-    return {
-      teamId: t.id != null ? String(t.id) : null,
-      teamName: t.name || '',
-      // 상대팀은 home/away 중 isOurTeam이 false인 쪽. linkToMatch 경로
-      // ("/matches/sunderland-vs-rennes/...")에서 뽑으면 두 팀이 붙은 슬러그가
-      // 통째로 나와 "vs sunderland-vs-rennes"가 됐었다. imageUrl은 원래 상대 로고다.
-      events: (formArr || []).slice(-5).map(f => ({
-        date: f.date?.utcTime || null,
-        opponent: {name: (f.home?.isOurTeam ? f.away?.name : f.home?.name) || '', crest: f.imageUrl || null},
-        isHome: f.home?.isOurTeam === true ? true : f.away?.isOurTeam === true ? false : null,
-        score: f.score || '',
-        result: f.resultString || '',
-      })),
-    };
-  });
-
-  // 매치 도미넌스(모멘텀) — 분당 -100~100, 양수면 홈 우세. 오래된 경기는
-  // Fotmob이 아예 안 주므로(2010년 경기 실측) 없으면 null로 넘겨 화면에서 숨긴다.
-  const momentumRaw = content.momentum?.main?.data;
-  const momentum = Array.isArray(momentumRaw) && momentumRaw.length
-    ? momentumRaw.map(d => ({minute: d.minute, value: d.value}))
-    : null;
-
-  // 승부차기 — Fotmob이 킥 순서대로 준다(Fotmob 화면의 순서와 같다). 성공/실패만
-  // 필요해서 type이 'Goal'이면 성공, 나머지('MissedPenalty' 등)는 실패로 본다.
-  // penShootoutScore는 그 킥 직후의 [홈, 원정] 누적 스코어. 승부차기 없는 경기는
-  // null이다 — 이 필드가 아예 없는(undefined) KV 캐시는 이 기능 이전에 저장된
-  // 옛 형식이라, 핸들러가 한 번 새로 받아 덮어쓴다.
-  const psRaw = mf.events?.penaltyShootoutEvents;
-  const shootout = Array.isArray(psRaw) && psRaw.length ? {
-    score: Array.isArray(header.status?.reason?.penalties) ? header.status.reason.penalties : null,
-    kicks: psRaw.map(e => ({
-      side: e.isHome ? 'home' : 'away',
-      player: e.player?.name || e.nameStr || '',
-      scored: e.type === 'Goal',
-      score: Array.isArray(e.penShootoutScore) ? e.penShootoutScore : null,
+    events: rec.map(m => ({
+      date: m.time_utc,
+      homeTeam: {id: m.home.id, name: m.home.name, crest: crestOf(m.home)},
+      awayTeam: {id: m.away.id, name: m.away.name, crest: crestOf(m.away)},
+      homeScore: m.score_home ?? null, awayScore: m.score_away ?? null,
     })),
   } : null;
 
-  const ib = mf.infoBox || {};
+  const recentForm = await formFromLists([{id: home.id, name: home.name}, {id: away.id, name: away.name}], info.time_utc).catch(() => []);
+  const momentum = mo && Array.isArray(mo.points) && mo.points.length ? mo.points.map(d => ({minute: d.minute, value: d.value})) : null;
   return {
-    eventId: String(matchId),
-    source: 'fotmob',
-    utcDate: general.matchTimeUTCDate || general.matchTimeUTC || null,
-    momentum,
-    shootout,
-    venue: ib.Stadium?.name || null,
-    referee: ib.Referee?.text || null,
-    attendance: ib.Attendance ?? null,
-    homeTeam: home,
-    awayTeam: away,
-    teamStats,
-    events,
-    commentary: [],
-    players,
-    h2h,
-    recentForm,
-    status: general.finished ? 'Full Time' : general.started ? 'In Progress' : 'Scheduled',
+    eventId: String(matchId), source: 'pitchapi',
+    utcDate: info.time_utc || null,
+    momentum, shootout,
+    venue: info.stadium || null, referee: info.referee || null, attendance: null,
+    homeTeam: home, awayTeam: away,
+    teamStats, events, commentary: [], players, h2h, recentForm,
+    status,
   };
 }
 
 // Fotmob은 텍스트 중계를 공개 API로 주지 않는다(라이브 경기에서도 liveticker가
 // 비어 있고, 실제 데이터가 있는 S3 경로는 403). 그래서 코멘터리만 ESPN에서
 // 따로 가져온다 — 라이브 경기의 "코멘트" 탭을 열 때만 호출된다.
-async function fetchEspnCommentary(eventId){
-  let espnId = /^\d{9,}$/.test(String(eventId)) ? String(eventId) : await resolveEspnIdFromFotmob(eventId);
+async function fetchEspnCommentary(eventId, meta = {}){
+  let espnId = /^\d{9,}$/.test(String(eventId)) ? String(eventId) : null;
+  if(!espnId && /^m_/.test(String(eventId))){
+    // PitchAPI 경기 → 날짜·팀 이름(경기 정보, 메모리 10분)으로 ESPN 경기를 찾는다
+    const info = await paGet(`/matches/${eventId}`, {ms: 6000, ttlMs: 10 * 60 * 1000}).catch(() => null);
+    if(info) meta = {date: info.time_utc, h: info.home_team?.name, a: info.away_team?.name};
+  }
+  if(!espnId) espnId = await resolveEspnIdFromMeta(meta.date, meta.h, meta.a).catch(() => null);
   if(!espnId) return [];
   for(const s of Object.values(SLUG_MAP)){
     try {
@@ -479,90 +357,6 @@ async function fetchEspnCommentary(eventId){
   return [];
 }
 
-// 예정 경기 보강 — Fotmob은 먼 경기엔 최근 5경기(teamForm)를 아예 안 주고,
-// 상대전적(h2h)도 맨시티·토트넘처럼 맞대결이 많은 팀조차 빈 채로 주는 경우가
-// 많다(실측: 예정 20경기 중 폼은 가까운 2경기만, h2h는 절반 이상 없음). 그러면
-// 예정경기 모달 본문이 통째로 빈다. ESPN summary는 먼 경기에도 lastFiveGames·
-// seasonseries를 주므로, Fotmob에 없는 쪽만 거기서 채운다. ESPN 조회(스코어보드
-// + summary)가 느려서 결과를 6시간 KV에 둔다(예정 경기 폼은 경기가 끝날 때마다
-// 바뀌니 영구 저장은 안 한다).
-// 예정 경기의 최근 폼을 Fotmob 팀 API로 채운다.
-//
-// 경기 응답(matchDetails)의 teamForm은 경기마다 있을 때도 없을 때도 있다 — 실측: UCL 릴전은
-// 오지만 EFL컵 4라운드 플리트우드전은 null이다. 예전엔 그 자리를 ESPN이 메웠는데, 그 경기는
-// ESPN 스코어보드에도 아예 없었다(그날 115경기 중 아스날 경기는 다른 대회 한 건뿐). 팀 API의
-// overview.teamForm은 하위 리그 팀도 최근 5경기를 그대로 주고, 항목 구조가 경기 응답의
-// teamForm과 같아서 변환 없이 쓴다(팀 상세모달이 이미 쓰는 엔드포인트라 새 소스도 아니다).
-async function formFromFotmobTeams(fm){
-  const teams = [fm.homeTeam, fm.awayTeam];
-  const out = await Promise.all(teams.map(async t => {
-    if(!t || !t.id) return null;
-    try {
-      const r = await fetch(`https://www.fotmob.com/api/data/teams?id=${t.id}`,
-        {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(8000)});
-      if(!r.ok) return null;
-      const j = await r.json();
-      const form = (j.overview?.teamForm || []).slice(-5);
-      if(!form.length) return null;
-      return {
-        teamId: String(t.id),
-        teamName: t.name || '',
-        events: form.map(f => ({
-          date: f.date?.utcTime || null,
-          opponent: {name: (f.home?.isOurTeam ? f.away?.name : f.home?.name) || '', crest: f.imageUrl || null},
-          isHome: f.home?.isOurTeam === true ? true : f.away?.isOurTeam === true ? false : null,
-          score: f.score || '',
-          result: f.resultString || '',
-          competition: f.tournamentName || '',
-        })),
-      };
-    } catch(_){ return null; }
-  }));
-  return out.filter(Boolean);
-}
-
-async function fillUpcomingFromEspn(fm, slug){
-  const noH2h = !fm.h2h || !(fm.h2h.events || []).length;
-  let noForm = !(fm.recentForm || []).some(t => (t.events || []).length);
-  // 폼은 같은 소스(Fotmob)에서 먼저 채운다 — ESPN은 상대전적만 남은 뒤 폴백으로 내려간다.
-  if(noForm){
-    const form = await formFromFotmobTeams(fm).catch(() => []);
-    if(form.length){ fm.recentForm = form; noForm = false; }
-  }
-  if(!noH2h && !noForm) return fm;
-  const key = `espnPre:${fm.eventId}`;
-  let pre = await kvGet(key);
-  if(!pre){
-    const espnId = await resolveEspnIdFromFotmob(fm.eventId).catch(() => null);
-    if(!espnId) return fm;
-    let raw = null;
-    for(const s of (slug ? [slug, ...Object.values(SLUG_MAP)] : Object.values(SLUG_MAP))){
-      try {
-        const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${s}/summary?event=${espnId}`,
-          {headers: {'User-Agent':'Mozilla/5.0'}, signal: AbortSignal.timeout(7000)});
-        if(!r.ok) continue;
-        const j = await r.json();
-        if(j?.header){ raw = j; break; }
-      } catch(_){}
-    }
-    if(!raw) return fm;
-    // ESPN 팀 id → Fotmob 쪽 이름·엠블럼(모달의 나머지 부분과 표기를 맞춘다)
-    const cs = raw.header?.competitions?.[0]?.competitors || [];
-    const teamById = {};
-    for(const c of cs){
-      const t = c.homeAway === 'home' ? fm.homeTeam : fm.awayTeam;
-      if(c.team?.id && t) teamById[c.team.id] = {name: t.name, crest: t.crest};
-    }
-    // 폼의 팀 제목도 Fotmob 이름으로(Fotmob 경로는 header.teams 이름을 쓴다)
-    const recentForm = espnRecentForm(raw).map(t => ({...t, teamName: (teamById[t.teamId] || {}).name || t.teamName}));
-    pre = { h2h: espnH2h(raw, teamById), recentForm };
-    await kvSet(key, pre, 6 * 60 * 60);
-  }
-  if(noH2h && pre.h2h) fm.h2h = pre.h2h;
-  if(noForm && (pre.recentForm || []).length) fm.recentForm = pre.recentForm;
-  return fm;
-}
-
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Content-Type', 'application/json');
@@ -576,7 +370,7 @@ export default async function handler(req, res) {
   if (req.query.commentary) {
     const ck = `commentary:${eventId}`;
     if (cache[ck] && Date.now() - cache[ck].ts < 60 * 1000) return res.json(cache[ck].data);
-    const commentary = await fetchEspnCommentary(eventId);
+    const commentary = await fetchEspnCommentary(eventId, {date: metaDate, h: metaHome, a: metaAway});
     const payload = { commentary };
     cache[ck] = { data: payload, ts: Date.now() };
     return res.json(payload);
@@ -597,20 +391,11 @@ export default async function handler(req, res) {
   }
 
   try {
-    // 종료 경기는 KV에 영구 보관되어 있으면 그대로 — Fotmob을 아예 안 부른다.
+    // 종료 경기는 KV에 영구 보관되어 있으면 그대로 — 원본을 아예 안 부른다.
     const kvHit = await kvGet(`match:${eventId}`);
-    // shootout 필드가 아예 없는 Fotmob 캐시는 승부차기 카드 도입 전에 저장된 옛
-    // 형식이다. 영구 캐시라 그대로 두면 승부차기 경기가 영원히 카드 없이 나가므로,
-    // 캐시 미스로 취급해 한 번만 Fotmob에서 다시 받아 같은 키에 덮어쓴다(키를
-    // 새로 만들지 않아서 옛 키가 고아로 남지 않는다). ESPN 출처 캐시는 승부차기
-    // 데이터가 원래 없으니 그대로 쓴다.
-    // 거리 항목이 영어 라벨·미터 단위 그대로 굳어있는 캐시도 같은 이유로 다시
-    // 받는다 — Running/Walking distance를 FM_STAT_LABEL에 뒤늦게 추가했어서, 그 전에
-    // 저장된 경기는 영구 캐시에 번역 전 값이 남아있다. 다음에 또 새 거리 항목이
-    // 생겨도 같이 걸리도록 라벨 이름을 박지 않고 'distance'로 본다.
-    const kvRawDistance = kvHit && Array.isArray(kvHit.teamStats)
-      && kvHit.teamStats.some(st => st && /distance/i.test(String(st.label)));
-    const kvStale = (kvHit && kvHit.source === 'fotmob' && !('shootout' in kvHit)) || kvRawDistance;
+    // 옛 Fotmob 캐시(승부차기 필드 없음·거리 라벨 미번역)는 예전엔 Fotmob에서 다시 받아 덮어썼지만, 이제 Fotmob을
+    // 못 부르므로 있는 그대로 쓴다(빈 것보다 낫다).
+    const kvStale = false;
     if (kvHit && !kvStale) {
       cache[cacheKey] = { data: kvHit, ts: Date.now() };
       if (isSettled(kvHit)) setImmutable(res);
@@ -618,13 +403,11 @@ export default async function handler(req, res) {
       return res.json(kvHit);
     }
 
-    // Fotmob 우선 — 실패하면 아래 ESPN 경로로 흘러간다(폴백).
-    try {
-      const fm = await buildFromFotmob(eventId);
+    // PitchAPI 경기(m_…) — 실패하면 아래 ESPN 경로로 흘러간다(폴백, 날짜·팀 이름 메타로 찾는다).
+    // 옛 Fotmob 숫자 id는 위 KV(match:{Fotmob id}, 지우지 않는다)에 있으면 그걸로, 없으면 ESPN으로 간다.
+    if (/^m_\w+$/.test(String(eventId))) try {
+      const fm = await buildFromPitch(eventId);
       if (fm) {
-        if (fm.status === 'Scheduled') {
-          try { await fillUpcomingFromEspn(fm, slug); } catch (_) { /* 보강 실패해도 Fotmob 값 그대로 */ }
-        }
         cache[cacheKey] = { data: fm, ts: Date.now() };
         // 종료 경기만 KV에 보관하되, 끝난 직후에는 선수 평점·스탯이 아직
         // 확정 전이라 그대로 굳히면 미완성 데이터가 영구히 남는다. 하루가
@@ -661,14 +444,10 @@ export default async function handler(req, res) {
         if (data && (data.header || data.boxscore || data.plays)) { raw = data; break; }
       } catch (_) {}
     }
-    // ESPN id로 못 찾았으면 환산해서 한 번 더 시도. Fotmob 환산을 먼저 보되(살아 있으면
-    // 네이티브 Fotmob id도 처리), 막혀 있으면 호출자가 넘긴 날짜·팀명 메타로 ESPN에서 직접 찾는다.
+    // ESPN id로 못 찾았으면 호출자가 넘긴 날짜·팀명 메타로 ESPN에서 찾아 한 번 더 시도한다.
     if (!raw) {
       let resolved = null;
-      try { resolved = await resolveEspnIdFromFotmob(eventId); } catch (_) {}
-      if (!resolved) {
-        try { resolved = await resolveEspnIdFromMeta(metaDate, metaHome, metaAway); } catch (_) {}
-      }
+      try { resolved = await resolveEspnIdFromMeta(metaDate, metaHome, metaAway); } catch (_) {}
       if (resolved) {
         espnId = resolved;
         for (const s of slugsToTry) {

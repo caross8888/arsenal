@@ -4,14 +4,21 @@
 // 화면은 파일이 없거나 오래되면 지금처럼 /api로 받는다(public/index.html의 dataFile) — 여기가 멈춰도 사이트는 돈다.
 //
 // 항목마다 보관 시간(ttl)이 있고, 지난 것만 다시 만든다. 직전 파일을 읽어 판단하므로 크론 인스턴스가 새로 떠도
-// 원본(Fotmob 등) 호출이 그 주기대로만 일어난다. 다시 만든 결과가 직전과 같으면 파일을 다시 쓰지 않는다.
+// 원본(PitchAPI·ESPN 등) 호출이 그 주기대로만 일어난다. 다시 만든 결과가 직전과 같으면 파일을 다시 쓰지 않는다.
 //
 // 한 번에 다 만들지 않는다 — Cloudflare 무료 플랜은 실행 한 번에 외부 요청(fetch, Upstash 포함)이 50번까지라,
 // 메인 8종·미디어 3종·랭킹 4종을 한꺼번에 만들면 넘어서 뒤쪽이 "Too many subrequests"로 실패했다(실측).
 // 그래서 하나씩 만들며 외부 요청 수를 세고, BUDGET을 넘으면 남은 건 다음 분으로 넘긴다. 순위표·일정이 먼저,
 // 나머지는 오래된 순서. R2 쓰기·읽기(바인딩)는 이 한도에 안 들어간다.
 
+import {syncSeason} from '../arsenal-dashboard/api/_pitch.js';
+
 const SEC = 1000;
+// PitchAPI 경기별 기록 쌓기(_pitch.js syncSeason) — 득점 순위·이주의 팀·선수 기록·예상 XI가 이 합계(KV pa:agg)를 읽는다.
+// 공개 엔드포인트로 두지 않고(무료 한도 하루 15,000회를 아무나 쓰게 된다) 여기서만 부른다. 상태는 R2 pa-sync.json.
+// 남은 경기가 있으면 1분마다, 다 채웠으면 10분마다. 한 번에 PitchAPI 8회(경기 2개 남짓) — 아래 BUDGET과 같이 센다.
+const SYNC_PA_BUDGET = 8;
+const SYNC_TTL = {pending: 60, idle: 600};
 const BUDGET = 30;   // 한 실행에 쓸 외부 요청 상한(한도 50 — 한 항목이 최대 15~20번 쓸 수 있어 여유를 둔다)
 // 메인 화면 묶음 — public/index.html의 HOME_TYPES와 같은 8종. 숫자는 보관 시간(초)이다.
 // {live, idle}인 항목은 경기가 있어야 바뀌므로(사용자 지정 — 바뀐 게 없어도 확인할 때마다 KV·원본을 읽어서,
@@ -108,6 +115,15 @@ export async function runSnapshots(bucket, call){
   ].sort((a, b) => (b.first - a.first) || (b.age - a.age));
 
   const meter = countFetches();
+  // 경기 기록 쌓기 — 메인 항목보다 먼저(득점 순위 등이 이 결과를 읽는다). 실패해도 나머지는 그대로 돈다.
+  const syncOld = await readFile(bucket, 'pa-sync.json');
+  if(due(syncOld && syncOld.at, syncOld && syncOld.pending ? SYNC_TTL.pending : SYNC_TTL.idle)){
+    try {
+      const rep = await syncSeason({budget: SYNC_PA_BUDGET});
+      await put(bucket, 'pa-sync.json', JSON.stringify({at: now, ...rep}));
+      done.push('sync(' + rep.matches + '경기·라운드 ' + rep.rounds + '·남음 ' + rep.pending + (rep.lastError ? '·오류 ' + rep.lastError : '') + ')');
+    } catch(e){ console.error('[snapshot] PitchAPI 동기화 실패: ' + e.message); }
+  }
   let homeChanged = false, boardVer, boardsDone = false;   // 랭킹 버전 — 이번 실행에서 처음 필요할 때 한 번만 읽는다
   // 랭킹은 등록이 있을 때만 바뀐다. 버전이 그대로면 다시 읽지 않고(KV 16회 → 1회) 직전 내용에 시각만 새로 찍는다.
   // 닉네임 변경은 버전을 안 올리므로 1시간이 지나면 버전과 상관없이 다시 만든다.

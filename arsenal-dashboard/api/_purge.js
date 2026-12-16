@@ -6,7 +6,7 @@
 //
 // 왜 지우나
 //   playerSeason:{선수id}:{시즌}은 "직전 시즌(끝나서 다시 안 바뀌는)" 스탯이라 아스날 선수는
-//   TTL 없이 영구 저장한다 — 한 번 긁어오면 Fotmob을 다시 안 부른다. 남아 있는 선수는 시즌마다
+//   TTL 없이 영구 저장한다 — 한 번 만들면 다시 계산하지 않는다. 남아 있는 선수는 시즌마다
 //   키가 하나씩 붙는 게 의도지만, 이적해서 나간 선수의 키는 아무도 다시 안 읽는다
 //   (이 데이터는 선수 상세모달의 "직전 시즌" 조회에서만 쓰이고, 그 모달은 스쿼드에서 연다).
 //   키 하나가 최대 170KB대라 match: 캐시보다 빨리 커진다.
@@ -16,23 +16,15 @@
 //   최근 5년 기록은 보이게 하려는 것). 그 키까지 지우면 매년 5월에 그 방침이 무너지므로,
 //   여기서는 만료가 없는 키(=아스날 선수로 저장된 것)만 대상으로 삼는다.
 
-const ARSENAL_TEAM_ID = 9825; // Fotmob 팀 ID (football.js와 같은 값)
+import { PA, AGG_KEY, currentSeason, arsenalRosterFromAgg } from './_pitch.js';
+
+const ARSENAL_TEAM_ID = PA.ARSENAL; // PitchAPI 팀 ID (2026-12 Fotmob 9825에서 교체)
 const MIN_SQUAD = 20;         // 이보다 적게 내려오면 명단을 못 믿는다
-const CLUB_BATCH = 8;         // 소속 확인 동시 요청 수 (크론 실행시간 상한 대비)
-const FOTMOB_HEADERS = {
-  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-};
 
 // 아스날 1군/U21/U18만 "우리 소속". 팀명이 Arsenal로 시작한다고 다 우리가 아니다 —
 // Arsenal de Sarandí(아르헨티나), Arsenal Tula(러시아) 같은 동명 클럽이 있어서
 // football.js의 isArsenalTeam도 같은 이유로 이름을 정규화해 비교한다.
 const isOurClub = name => /^arsenal(\s+u\d+)?$/i.test(String(name || '').trim());
-
-async function fotmobJson(url) {
-  const r = await fetch(url, { headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(10000) });
-  if (!r.ok) throw new Error(`Fotmob ${r.status}`);
-  return r.json();
-}
 
 /**
  * @param {(...args:any[])=>Promise<any>} kv  Upstash REST 커맨드 실행기(["SCAN",...] 형태)
@@ -46,15 +38,16 @@ export async function purgePlayerSeasons(kv, opts = {}) {
   const report = { ok: false, squad: 0, scanned: 0, kept: 0, stale: [], deleted: 0, bytes: 0, warnings: [] };
 
   // ── 1. 현재 1군 스쿼드 ──
-  // KV의 firstTeamRoster는 TTL이 있어 비어 있을 수 있으니 Fotmob에서 직접 받는다.
-  const tj = await fotmobJson(`https://www.fotmob.com/api/data/teams?id=${ARSENAL_TEAM_ID}`);
-  const squad = ((tj.squad && tj.squad.squad) || [])
-    .filter(g => !/coach/i.test(g.title || ''))
-    .flatMap(g => g.members || []);
-  const squadIds = new Set(squad.map(p => String(p.id)));
+  // Fotmob 팀 API 대신, 크론이 PitchAPI 경기 라인업으로 쌓은 이번 시즌 합계(pa:agg)에서 아스날 명단에 든 선수를
+  // 모은다(1군 + 컵·유럽대항전에 이름을 올린 유스). 직전 시즌 합계는 소속 확인(3단계)에만 쓴다.
+  const parse = raw => { try { return raw ? JSON.parse(raw) : null; } catch (_) { return null; } };
+  const season = currentSeason();
+  const prevSeason = season.replace(/^(\d{4})\/(\d{4})$/, (_, a, b) => `${a - 1}/${b - 1}`);
+  const [agg, aggPrev] = [parse(await kv('GET', AGG_KEY(season))), parse(await kv('GET', AGG_KEY(prevSeason)))];
+  const squadIds = new Set(agg ? arsenalRosterFromAgg(agg).map(p => p.id) : []);
   report.squad = squadIds.size;
 
-  // Fotmob이 일시적으로 빈/불완전한 명단을 주면 전원이 "이적"으로 보여 통째로 날아간다.
+  // 합계가 비었거나(크론 정지) 시즌 초라 명단이 적으면 전원이 "이적"으로 보여 통째로 날아간다.
   if (squadIds.size < MIN_SQUAD) {
     report.reason = `스쿼드가 ${squadIds.size}명(최소 ${MIN_SQUAD})이라 중단 — 응답이 불완전할 때 전부 지우는 사고 방지`;
     return report;
@@ -73,7 +66,8 @@ export async function purgePlayerSeasons(kv, opts = {}) {
   const candidates = [];
   for (const key of keys) {
     // playerSeason:{id}:{시즌} — 시즌명("2025/2026")에 '/'가 들어있어 뒤에서 자르지 않는다.
-    const m = key.match(/^playerSeason:(\d+):(.+)$/);
+    // id는 PitchAPI(p_…) 또는 옛 Fotmob 숫자. 옛 Fotmob 키는 이제 소속을 확인할 길이 없어 3단계에서 남긴다.
+    const m = key.match(/^playerSeason:(p_\w+|\d+):(.+)$/);
     if (!m) { report.warnings.push(`형식이 다른 키 건너뜀: ${key}`); continue; }
     if (squadIds.has(m[1])) { report.kept++; continue; }
     // 만료가 걸린 키는 타팀 선수다(football.js가 5년 TTL로 저장). 이 정리 작업이 건드리면
@@ -86,16 +80,13 @@ export async function purgePlayerSeasons(kv, opts = {}) {
   }
 
   // ── 3. 1군에 없는 선수만 현 소속팀 확인 ──
-  // "1군 명단에 없음 = 이적"으로 보면 안 된다(실측: 첫 드라이런에서 아스날 U21/U18 선수
-  // 3명이 삭제 대상으로 잡혔다 — Fotmob 1군 스쿼드엔 유스가 없다).
-  for (let i = 0; i < candidates.length; i += CLUB_BATCH) {
-    await Promise.all(candidates.slice(i, i + CLUB_BATCH).map(async c => {
-      try {
-        const pd = await fotmobJson(`https://www.fotmob.com/api/data/playerData?id=${c.id}`);
-        c.name = pd.name || '';
-        c.club = (pd.primaryTeam && pd.primaryTeam.teamName) || null;
-      } catch (_) { c.club = null; }
-    }));
+  // "1군 명단에 없음 = 이적"으로 보면 안 된다(실측: Fotmob 시절 첫 드라이런에서 아스날 U21/U18 선수 3명이 삭제
+  // 대상으로 잡혔다). Fotmob 선수 응답(primaryTeam) 대신, 합계의 선수 등록부에서 마지막으로 뛴 팀(이번 시즌 → 직전
+  // 시즌 순)을 본다. 다른 팀 경기 명단에 든 기록이 있어야만 이적으로 보고, 모르면(유스·해외 이적·옛 Fotmob id) 남긴다.
+  for (const c of candidates) {
+    const reg = (agg && agg.players && agg.players[c.id]) || (aggPrev && aggPrev.players && aggPrev.players[c.id]) || null;
+    c.name = reg ? reg.n || '' : '';
+    c.club = reg && reg.t ? (reg.t === ARSENAL_TEAM_ID ? 'Arsenal' : reg.t) : null;
   }
   for (const c of candidates) {
     if (c.club == null) {

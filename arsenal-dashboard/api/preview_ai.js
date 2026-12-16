@@ -14,6 +14,7 @@
 // 삭제는 안 하지만 외부 API(Gemini) 할당량을 쓰는 엔드포인트라 maintenance.js와
 // 같은 기준으로 CRON_SECRET을 요구한다(미설정이면 거부).
 
+import { paGet, h2hFromLists } from './_pitch.js';
 import { generatePreview, AI_ENABLED, aiCandidates } from './_ai.js';
 import { predictAiKey } from './_predict.js';
 import footballHandler from './football.js';
@@ -53,24 +54,25 @@ async function callFootball(query){
   return payload;
 }
 
-// 맞대결 — 경기 상세(matchDetails)에 통산 전적과 최근 경기가 있다. 예측 계산엔 안 쓰는
-// 값이라 크론에서만 가져와 해설 재료로 붙인다. 실패해도 해설은 맞대결 없이 만든다.
+// 맞대결 — PitchAPI 경기 상대전적(/matches/{id}/h2h: 통산 홈팀 승·무·원정팀 승 + 최근 경기). 예측 계산엔 안 쓰는
+// 값이라 크론에서만 가져와 해설 재료로 붙인다. 실패하거나 PitchAPI 경기가 아니면(ESPN 컵 경기) 맞대결 없이 만든다.
+// summary는 Fotmob 시절과 같은 [홈팀 승, 무, 원정팀 승] 모양.
 async function fetchH2H(matchId){
+  if(!/^m_\w+$/.test(String(matchId))) return null;
   try {
-    const r = await fetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${matchId}`,
-      {headers: {'User-Agent': 'Mozilla/5.0'}, signal: AbortSignal.timeout(8000)});
-    if(!r.ok) return null;
-    const h = ((await r.json()).content || {}).h2h || {};
-    if(!Array.isArray(h.summary)) return null;
-    const matches = (h.matches || [])
-      .filter(m => m.status && m.status.scoreStr && m.status.finished !== false)
+    let h = await paGet(`/matches/${matchId}/h2h`, {ms: 8000});
+    // 예정 경기는 PitchAPI가 비워 준다 — 리그 목록(이번·직전 시즌)으로 만든다
+    if((!h || !h.total_matches) && h && h.home_team) h = await h2hFromLists(h.home_team.id, h.away_team.id);
+    if(!h || !h.total_matches) return null;
+    const matches = (h.recent_matches || [])
+      .filter(m => m.finished && m.score_home != null && m.score_away != null)
       .slice(0, 3)
       .map(m => ({
-        year: new Date((m.time || {}).utcTime || (m.status || {}).utcTime).getUTCFullYear(),
+        year: new Date(m.time_utc).getUTCFullYear(),
         home: (m.home || {}).name || '', away: (m.away || {}).name || '',
-        score: String(m.status.scoreStr).replace(/\s/g, ''),
+        score: `${m.score_home}-${m.score_away}`,
       }));
-    return {summary: h.summary, matches};
+    return {summary: [h.home_wins || 0, h.draws || 0, h.away_wins || 0], matches};
   } catch(e){ return null; }
 }
 

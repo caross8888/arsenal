@@ -4681,7 +4681,7 @@ function renderTeamInfoPanel(t){
     var dday=nd?Math.max(0,kstDayDiff(nd.getTime())):null;
     h+='<div class="mm-card-title" style="padding:14px 16px 6px">다음 경기</div>'
       +'<div style="display:flex;align-items:center;gap:10px;margin:0 16px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border-bright);border-radius:12px">'
-      +(t.nextMatch.opponentId?'<img src="https://images.fotmob.com/image_resources/logo/teamlogo/'+t.nextMatch.opponentId+'.png" alt="" style="width:26px;height:26px" onerror="this.style.visibility=\'hidden\'">':'')
+      +((t.nextMatch.opponentCrest||t.nextMatch.opponentId)?'<img src="'+(t.nextMatch.opponentCrest||('https://images.fotmob.com/image_resources/logo/teamlogo/'+t.nextMatch.opponentId+'.png'))+'" alt="" style="width:26px;height:26px" onerror="this.style.visibility=\'hidden\'">':'')
       +'<div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:700">'+(t.nextMatch.home?'vs ':'@ ')+t.nextMatch.opponent+'</div>'
       +'<div style="font-size:11px;color:var(--text-secondary)">'+compKo(t.nextMatch.competition)+(when?' · '+when:'')+'</div></div>'
       +(dday!=null?'<span style="font-family:var(--fd);font-size:15px;color:var(--red);background:rgba(239,1,7,.12);border-radius:8px;padding:3px 8px">D-'+dday+'</span>':'')
@@ -4708,7 +4708,7 @@ function renderTeamInfoPanel(t){
       +'<div style="display:grid;grid-template-columns:repeat('+topRows.length+',1fr);gap:8px;padding:0 16px">';
     topRows.forEach(function(r){
       h+='<div style="background:var(--surface2);border:1px solid var(--border-bright);border-radius:12px;padding:10px 6px;text-align:center">'
-        +'<img src="https://images.fotmob.com/image_resources/playerimages/'+r[1].id+'.png" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;object-position:top;background:var(--surface3)" onerror="this.style.visibility=\'hidden\'">'
+        +'<img src="'+(r[1].photo||('https://images.fotmob.com/image_resources/playerimages/'+r[1].id+'.png'))+'" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;object-position:top;background:var(--surface3)" onerror="this.style.visibility=\'hidden\'">'
         +'<div style="font-family:var(--fd);font-size:19px;color:var(--gold);margin-top:6px;line-height:1">'+r[1].value+r[2]+'</div>'
         +'<div style="font-size:11px;font-weight:700;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+lastNameOf(r[1].name)+'</div>'
         +'<div style="font-size:9px;letter-spacing:.5px;color:var(--text-secondary);text-transform:uppercase;margin-top:2px">'+r[0]+' 1위</div></div>';
@@ -8057,7 +8057,7 @@ function renderPredictedXICard(data){
   var aCol=(data.awayTeam&&data.awayTeam.color)||XI_FALLBACK_A;
   var dot=function(c){ return '<span class="xi-hdot" style="background:'+c+'"></span>'; };
   var h='<div class="mm-card">'
-    +'<div class="mm-card-title">예상 선발 <span class="xi-sub">'+(p.source==='fotmob'?'Fotmob 예상':'이번 시즌 '+p.window+'경기 기준'+(p.cup?' · 컵대회 로테이션 반영':'')+' · 결장자 제외')+'</span></div>'
+    +'<div class="mm-card-title">예상 선발 <span class="xi-sub">'+(p.source==='lineup'?'발표 라인업':p.source==='fotmob'?'Fotmob 예상':'이번 시즌 '+p.window+'경기 기준'+(p.cup?' · 컵대회 로테이션 반영':'')+' · 결장자 제외')+'</span></div>'
     +'<div class="xi-head">'
       +'<div class="xi-t'+(arsSide==='home'?' xi-keep':'')+'">'+dot(hCol)+'<span class="xi-n">'+hName+'</span> <span class="xi-f">'+(home.formation||'')+'</span></div>'
       +'<div class="xi-t xi-r'+(arsSide==='away'?' xi-keep':'')+'"><span class="xi-f">'+(away.formation||'')+'</span> <span class="xi-n">'+aName+'</span>'+dot(aCol)+'</div>'
@@ -9050,7 +9050,9 @@ function pkLoad(r){
 }
 function pkCrest(t){
   var short=gmEsc(String(t.name||'').slice(0,2));
-  return '<img class="pk-crest" src="https://images.fotmob.com/image_resources/logo/teamlogo/'+gmEsc(t.id)+'.png" alt="" loading="lazy" onerror="this.outerHTML=\'<span class=&quot;pk-crest-ph&quot;>'+short+'</span>\'">';
+  // 승부예측 팀 엠블럼 — 서버가 주는 주소(PitchAPI)가 먼저, 옛 Fotmob 숫자 id면 Fotmob CDN
+  var src=t.img||('https://images.fotmob.com/image_resources/logo/teamlogo/'+t.id+'.png');
+  return '<img class="pk-crest" src="'+gmEsc(src)+'" alt="" loading="lazy" onerror="this.outerHTML=\'<span class=&quot;pk-crest-ph&quot;>'+short+'</span>\'">';
 }
 function pkWhen(iso){
   var d=new Date(iso), w='일월화수목금토'[d.getDay()], p=function(n){return (n<10?'0':'')+n;};
@@ -9099,7 +9101,7 @@ function pkRender(){
   }
   // 현재 라운드: 예측
   h+='<div class="pk-list">'+d.matches.map(function(m){
-    var open=m.state==='open', ars=(m.home.id==='9825'||m.away.id==='9825');
+    var open=m.state==='open', ars=(m.home.id==='t_1gkhxH'||m.away.id==='t_1gkhxH'||m.home.id==='9825'||m.away.id==='9825');
     var show=m.pct && (hasSaved || !open);
     var top=m.pct?Math.max(m.pct.H,m.pct.D,m.pct.A):-1;
     // 끝난 경기: 실제 결과 칸은 초록 테두리, 내 예측은 적중이면 초록·빗나갔으면 빨강(현재 라운드에서도 바로 티가 나게 — 사용자 지적)
@@ -13084,7 +13086,7 @@ function espnLiveOf(m){
       var ars = cs.filter(function(c){ return String(c.team&&c.team.id)===ESPN_ARSENAL; })[0];
       if(!ars) return null;
       // 카드의 홈이 아스날인지와 ESPN의 홈이 아스날인지가 다르면 좌우를 바꾼다
-      var cardArsHome = String(m.homeTeam&&m.homeTeam.id)==='9825' || /arsenal/i.test(m.homeTeam&&m.homeTeam.name||'');
+      var cardArsHome = String(m.homeTeam&&m.homeTeam.id)==='9825' || String(m.homeTeam&&m.homeTeam.id)==='t_1gkhxH' || /arsenal/i.test(m.homeTeam&&m.homeTeam.name||'');
       var flip = cardArsHome !== (ars.homeAway==='home');
       var side = function(ha){ return cs.filter(function(c){ return c.homeAway===ha; })[0]||{}; };
       var h = side(flip?'away':'home'), a = side(flip?'home':'away');
@@ -13114,7 +13116,7 @@ function espnDetailOf(m){
     return Promise.all([_espnMatchMod, espnFetch('https://site.api.espn.com/apis/site/v2/sports/soccer/'+ev.slug+'/summary?event='+ev.id)]).then(function(r){
       var d = r[0].espnToMatch(r[1], m.id);
       var espnArsHome = String(d.homeTeam&&d.homeTeam.id) === ESPN_ARSENAL;
-      var cardArsHome = String(m.homeTeam&&m.homeTeam.id)==='9825' || /arsenal/i.test(m.homeTeam&&m.homeTeam.name||'');
+      var cardArsHome = String(m.homeTeam&&m.homeTeam.id)==='9825' || String(m.homeTeam&&m.homeTeam.id)==='t_1gkhxH' || /arsenal/i.test(m.homeTeam&&m.homeTeam.name||'');
       if(espnArsHome !== cardArsHome) return null;
       d.source = 'espn-live';
       if(d.commentary && d.commentary.length) _liveCommentary[m.id] = d.commentary;
@@ -15133,7 +15135,8 @@ var SHOT_EVENT_COLOR={goal:'var(--gold)',onTarget:'var(--blue)',miss:'var(--text
 
 // 선택한 슛 1개의 상세 정보 (경기/슛 유형/상황/결과/xG)
 function fotmobCrest(teamId){
-  return teamId ? 'https://images.fotmob.com/image_resources/logo/teamlogo/'+teamId+'.png' : '';
+  // PitchAPI 팀 id(t_…)는 Fotmob CDN에 없다 — 빈 주소면 그 자리 엠블럼을 숨긴다
+  return /^\d+$/.test(String(teamId||'')) ? 'https://images.fotmob.com/image_resources/logo/teamlogo/'+teamId+'.png' : '';
 }
 
 function shotDetailHTML(s){

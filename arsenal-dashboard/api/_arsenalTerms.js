@@ -1,3 +1,4 @@
+import { PA, AGG_KEY, currentSeason, arsenalRosterFromAgg } from './_pitch.js';
 // api/_arsenalTerms.js — "아스날 얘기인가" 판별 (SNS·뉴스 공용)
 // `_` 접두사라 Vercel 함수로 배포되지 않는 공용 모듈이다(_translate.js와 같은 방식).
 //
@@ -69,7 +70,7 @@ async function kvCmd(cmd) {
   } catch (_) { return null; }
 }
 
-// 1군 명단 + 감독 이름으로 키워드 목록. Fotmob을 못 부르면 FALLBACK_NAMES(KV엔 안 넣음).
+// 1군 명단 + 감독 이름으로 키워드 목록. 시즌 합계가 없으면 FALLBACK_NAMES(KV엔 안 넣음).
 // 같은 인스턴스에선 10분 메모리로 — 뉴스·SNS 크론이 5분마다 각각 KV를 읽었다. 명단은 몇 달에 한 번 바뀐다.
 let memo = null, memoAt = 0;
 export async function loadTerms() {
@@ -82,16 +83,13 @@ async function loadTermsKV() {
   const hit = await kvCmd(['GET', 'arsenalTerms']);
   if (hit) { try { return JSON.parse(hit); } catch (_) {} }
   let names = FALLBACK_NAMES;
+  // 이번 시즌 PitchAPI 경기 라인업에서 아스날 명단에 든 선수 + 감독(크론이 쌓은 합계 pa:agg — 원본 호출 없음)
   try {
-    const r = await fetch('https://www.fotmob.com/api/data/teams?id=9825', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (r.ok) {
-      const j = await r.json();
-      const fm = (j.squad?.squad || []).flatMap(g => (g.members || []).map(m => m.name)).filter(Boolean);
-      if (fm.length >= 11) names = fm;
-    }
+    const raw = await kvCmd(['GET', AGG_KEY(currentSeason())]);
+    const agg = raw ? JSON.parse(raw) : null;
+    const pa = agg ? arsenalRosterFromAgg(agg).map(p => p.n).filter(Boolean) : [];
+    const coach = agg && agg.teams && agg.teams[PA.ARSENAL] && agg.teams[PA.ARSENAL].coach;
+    if (pa.length >= 11) names = coach ? pa.concat(coach) : pa;
   } catch (_) {}
   const terms = termsFromNames(names);
   if (names !== FALLBACK_NAMES) await kvCmd(['SET', 'arsenalTerms', JSON.stringify(terms), 'EX', String(12 * 60 * 60)]);

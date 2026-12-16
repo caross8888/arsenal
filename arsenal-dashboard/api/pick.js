@@ -16,18 +16,21 @@
 //  - 닉네임 + 비밀번호 가입. 비밀번호는 scrypt 해시만 저장(원문은 어디에도 남기지 않는다 — 로그에도).
 //
 // KV 사용(무료 플랜 부담을 줄이려는 구조):
-//  - 일정·결과는 Fotmob에서 받아 인스턴스 메모리에 5분 캐시(KV 안 씀).
+//  - 일정·결과는 PitchAPI PL 경기 목록(_pitch.js leagueList — 메모리 5분, 원본 실패 시 KV 마지막 값)과
+//    크론이 쌓은 라운드 번호(pa:meta)로 만든다.
 //  - 로그인은 서명 토큰이라 확인에 KV를 안 쓴다. 가입·로그인할 때만 1~3회.
 //  - 예측 저장 1회 저장당 2~3회. 참여 비율은 라운드 예측 해시를 통째로 읽어 계산(1회, 60초 캐시).
 //  - 채점은 크론 없이, 경기가 끝난 뒤 누군가 랭킹·라운드를 처음 볼 때 한 번 한다.
 
 import crypto from 'crypto';
 import { normNick, signToken, readToken, renew, accountReady } from './_account.js';
+import { PA, leagueList, currentSeason, META_KEY, roundsFor, kvGet } from './_pitch.js';
 
 const KV_URL = process.env.KV_REST_API_URL;
 const KV_TOKEN = process.env.KV_REST_API_TOKEN;
-const FOTMOB_HEADERS = {'User-Agent': 'Mozilla/5.0'};
-const PL_LEAGUE = 47;
+// 2026-12 Fotmob → PitchAPI 전환 시각. 경기 id 체계가 바뀌어서, 이 전에 킥오프한 경기는 채점 대상에서 뺀다
+// (옛 예측은 Fotmob 경기 id에 붙어 있어 PitchAPI 경기와 짝지을 수 없다 — 이미 채점된 점수·옛 키는 그대로 둔다).
+const PA_SWITCH_AT = Date.UTC(2026, 11, 16);
 
 const PW_MIN = 4, PW_MAX = 20, NICK_MAX = 12;
 const FAIL_LIMIT = 5, FAIL_LOCK_SEC = 10 * 60;
@@ -38,7 +41,17 @@ const WHOAMI_BOARD = 'whoami:board:v1';   // api/game.js의 BOARD_KEY와 같은 
 const ALL_HIT_BONUS = 3;
 const MAIN_BLOCK_DAYS = 4;   // 라운드의 "본 일정" — 중앙 킥오프 ±4일. 밖으로 밀린 경기는 연기 경기로 본다.
 
-// 프리미어리그 팀 한국어 이름(Fotmob 팀 id). 없는 팀(승격팀 등)은 Fotmob 짧은 이름을 그대로 쓴다.
+// 프리미어리그 팀 한국어 이름 — PitchAPI 팀 id. 없는 팀(승격팀 등)은 영문 이름으로 KO_BY_NAME을 보고, 거기도 없으면
+// PitchAPI 이름 그대로. 승격팀이 바뀌면 여기에 추가한다.
+const KO_TEAM_PA = {
+  t_1gkhxH: '아스날', t_0UCNPX: '맨시티', t_0BrMnM: '리버풀', t_4R934X: '첼시', t_4A7FfD: '토트넘', t_2I313i: '맨유',
+  t_2eQl9k: '뉴캐슬', t_4RqKpo: '애스턴 빌라', t_3eV7Ev: '브라이턴', t_2ihyjC: '브렌트퍼드', t_4bz4EP: '팰리스',
+  t_21IR9d: '에버턴', t_1iaglr: '본머스', t_0msSwp: '노팅엄', t_1c1ZPD: '풀럼', t_19Nr9K: '리즈', t_2xPV6y: '선덜랜드',
+  t_0C4xyR: '코번트리', t_0HV3k6: '헐 시티', t_2C9laO: '입스위치',
+};
+const KO_BY_NAME = {westhamunited: '웨스트햄', wolverhamptonwanderers: '울버햄튼', burnley: '번리', leicestercity: '레스터',
+  southampton: '사우샘프턴', sheffieldunited: '셰필드'};
+// 옛 Fotmob 팀 id(전환 전 저장된 값 표시용)
 const KO_TEAM = {
   9825: '아스날', 8456: '맨시티', 8650: '리버풀', 8455: '첼시', 8586: '토트넘', 10260: '맨유', 10261: '뉴캐슬',
   10252: '애스턴 빌라', 10204: '브라이턴', 9937: '브렌트퍼드', 9826: '팰리스', 8668: '에버턴', 8678: '본머스',
@@ -73,32 +86,34 @@ async function kvPipe(cmds){
 let _fx = null, _fxAt = 0;
 async function getFixtures(){
   if(_fx && Date.now() - _fxAt < 5 * 60 * 1000) return _fx;
-  const r = await fetch(`https://www.fotmob.com/api/data/leagues?id=${PL_LEAGUE}`, {headers: FOTMOB_HEADERS, signal: AbortSignal.timeout(9000)});
-  if(!r.ok) throw new Error(`Fotmob ${r.status}`);
-  const d = await r.json();
-  const seasonName = String((d.details || {}).selectedSeason || '');           // "2026/2027"
-  const season = seasonName.replace(/^(\d{4})\/\d{2}(\d{2})$/, '$1-$2') || 'unknown'; // "2026-27"
-  const matches = (((d.fixtures || {}).allMatches) || []).map(m => {
-    const st = m.status || {};
-    const sc = /^(\d+)\s*-\s*(\d+)$/.exec(String(st.scoreStr || '').trim());
-    const done = !!st.finished && !!sc;
+  const seasonName = currentSeason();                                            // "2026/2027"
+  const season = seasonName.replace(/^(\d{4})\/\d{2}(\d{2})$/, '$1-$2');          // "2026-27"(Fotmob 시절과 같은 키)
+  const [list, meta] = await Promise.all([leagueList(PA.PL, seasonName, {maxAgeMs: 5 * 60 * 1000}), kvGet(META_KEY(seasonName))]);
+  const sorted = list.slice().sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+  const rnd = roundsFor(sorted, meta || {});
+  const matches = sorted.map(m => {
+    const done = m.st === 'F' && m.sh != null && m.sa != null;
     return {
-      id: String(m.id), round: Number(m.roundName || m.round) || 0,
-      kickoff: st.utcTime || null,
-      home: {id: String((m.home || {}).id), name: teamName(m.home)},
-      away: {id: String((m.away || {}).id), name: teamName(m.away)},
-      started: !!st.started || !!st.finished,
-      cancelled: !!st.cancelled,
+      id: m.id, round: rnd[m.id] || 0,
+      kickoff: m.t || null,
+      home: {id: m.h.id, name: teamName(m.h), img: m.h.img || null},
+      away: {id: m.a.id, name: teamName(m.a), img: m.a.img || null},
+      started: m.st !== 'N',
+      cancelled: false,
       done,
-      score: done ? `${sc[1]} : ${sc[2]}` : null,
-      result: done ? (Number(sc[1]) > Number(sc[2]) ? 'H' : Number(sc[1]) < Number(sc[2]) ? 'A' : 'D') : null,
+      score: done ? `${m.sh} : ${m.sa}` : null,
+      result: done ? (m.sh > m.sa ? 'H' : m.sh < m.sa ? 'A' : 'D') : null,
     };
   }).filter(m => m.round && m.kickoff);
   _fx = {season, matches, rounds: groupRounds(matches)};
   _fxAt = Date.now();
   return _fx;
 }
-function teamName(t){ t = t || {}; return KO_TEAM[Number(t.id)] || t.shortName || t.name || ''; }
+function teamName(t){
+  t = t || {};
+  const key = String(t.n || t.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+  return KO_TEAM_PA[t.id] || KO_TEAM[Number(t.id)] || KO_BY_NAME[key] || t.shortName || t.n || t.name || '';
+}
 
 // 라운드별 본 일정 범위를 잡는다 — 연기돼 몇 주 뒤로 밀린 경기가 그 라운드를 계속 "현재"로 붙잡지 않게.
 function groupRounds(matches){
@@ -182,7 +197,7 @@ async function settleIfNeeded(fx){
   const done = fx.matches.filter(m => m.done);
   if(!done.length) return;
   const settled = new Set(JSON.parse(await kv('GET', `pk:settled:${S}`) || '[]'));
-  const fresh = done.filter(m => !settled.has(m.id));
+  const fresh = done.filter(m => !settled.has(m.id) && Date.parse(m.kickoff) >= PA_SWITCH_AT);
   if(!fresh.length) return;
   const lock = await kv('SET', `pk:lock:${S}`, '1', 'NX', 'EX', 60);
   if(lock !== 'OK') return;

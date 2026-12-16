@@ -42,7 +42,7 @@ The only automated test is for the Korean translation dictionary (no dependencie
 node scripts/test_translation.mjs
 ```
 
-예상 선발 XI(`api/_lineup.js`)를 고친 뒤에는 지난 경기들로 예전 방식과 비교하는 백테스트를 돌린다(Fotmob 호출, 응답은 OS 임시 폴더에 캐시):
+예상 선발 XI(`api/_lineup.js`)를 고친 뒤에는 지난 경기들로 예전 방식과 비교하는 백테스트를 돌린다(Fotmob 호출, 응답은 OS 임시 폴더에 캐시). **2026-12부터 Fotmob이 Turnstile로 막혀서 캐시에 남은 응답으로만 돌아간다** — 운영은 PitchAPI로 옮겼고 이 스크립트는 아직 옮기지 않았다:
 
 ```bash
 node scripts/backtest_xi.mjs --teams 9825,8456,10260   # Fotmob 팀 id 목록, 기본은 아스날만
@@ -58,7 +58,7 @@ To refresh the scraped squad data (`public/data/players.json`), run `fotmob_auto
 - **로컬 수동** — `node scripts/kv_purge_players.mjs` (드라이런) / `--apply` (삭제). `.env.local`에서 KV 자격증명을 읽고, 드라이런은 읽기 전용 토큰만 쓴다.
 
 판정 규칙에 함정이 둘 있어서 그대로 유지할 것:
-- **"Fotmob 1군 명단에 없음 = 이적"이 아니다.** 1군 스쿼드 응답엔 유스가 없어서, 그 규칙으로는 아스날 U21/U18 선수가 삭제 대상으로 잡힌다(실측으로 3명 걸림). 1군에 없는 선수는 `playerData.primaryTeam`으로 현 소속을 한 번 더 확인한다.
+- **"1군 명단에 없음 = 이적"이 아니다.** Fotmob 시절 1군 스쿼드 응답엔 유스가 없어서 아스날 U21/U18 선수가 삭제 대상으로 잡혔다(실측으로 3명 걸림). 지금(PitchAPI)은 명단을 시즌 합계 `pa:agg`의 아스날 선수로 만들고, 없는 선수는 합계의 선수 등록부에서 **다른 팀 경기 명단에 든 기록이 있을 때만** 이적으로 본다. 모르면(유스·해외 이적·옛 Fotmob 숫자 id 키) 남긴다.
 - **팀명이 `Arsenal`로 시작한다고 다 우리가 아니다** — Arsenal de Sarandí, Arsenal Tula가 있다(`isArsenalTeam`이 이름을 정규화하는 것과 같은 이유). `^Arsenal( U##)?$`만 우리로 본다.
 
 시기가 5월인 이유: 겨울 이적까지 반영됐고 여름 영입은 아직 없어서 스쿼드가 1년 중 가장 확정적이다. 이적시장 직후(8~9월)는 신규 등록·임대 출발·자유계약 미해결이 섞여 판정이 틀리기 쉽다. 그해 여름 이적자가 다음 5월까지 남는 건 의도한 절충 — 그 데이터엔 UI 진입점이 없고, 애초에 캐시라 잘못 지우는 쪽만 위험하지 늦게 지우는 건 비용이 없다(한 시즌 치 0.1MB 수준).
@@ -106,7 +106,7 @@ Key recurring patterns to know before editing:
 - `renderPitch(...)` draws the SVG formation pitch used both in the finished-match modal and the live-match lineup tab.
 - `getPosBadge(pos)` normalizes ESPN's inconsistent position strings (formation-slot codes like `CD-L`/`AM`/`LM`, or bare `G`/`D`/`M`/`F`) into `GK`/`DF`/`MF`/`FW` badges. If a new raw position format shows up unnormalized, extend this function rather than special-casing it elsewhere.
 - The "최근 결과" (recent results) browser is season/month-based, not a flat list: `resultsSeasonForYM(year, month)` converts a calendar year+month into the season-start-year ESPN/`api/football.js` actually fetch by (season = Aug–Jul, so month < 8 belongs to the previous year's season). The cache (`_resultsCache`, keyed by season number) must be seeded from the backend's own `seasonsFetched` field, not re-derived from match dates client-side — pre-season friendlies in July are tagged by ESPN as belonging to the *upcoming* season, so a date-based re-guess mis-buckets them and silently poisons the cache for that season.
-- **라이브 폴링은 브라우저가 ESPN을 직접 부른다**(사용자 지정 2026-10 — 보는 사람마다 30초마다 서버를 부르면 Cloudflare 요청이 사람 수만큼 쌓여 하루 10만 건 한도를 넘길 수 있다). 점수 카드의 시계·스코어·최근 코멘트(`pollLiveOnce` → `espnLiveOf`)와 킥오프 감지(`checkKickoffTransition`)는 `site.api.espn.com` scoreboard(동부시간 날짜, ESPN 아스날 팀 id 359로 경기 찾기)·summary를 브라우저에서 받고, 3분에 한 번·ESPN 실패·경기 종료 때만 서버 일정(`fixtures&nocache=1`, 가장자리 캐시 20초)을 받는다. 펼친 라이브 상세·PC 패널·경기 모달·코멘트 탭도 진행 중 경기면 브라우저가 ESPN summary를 받아 `public/live/espn-match.js`의 `espnToMatch`(서버 `api/match.js`의 ESPN 예비 경로와 같은 파일)로 화면 모양을 만든다(`liveDetailFetch` → `espnDetailOf`). 라이브 중엔 평점·xG·결장자 같은 Fotmob 전용 항목이 빠지고, 끝나면 지금처럼 Fotmob 상세다. ESPN 실패·카드와 ESPN의 홈/원정 불일치(중립 경기 등)면 서버(`match`, 진행 중 경기는 메모리·가장자리 캐시 20초)로 받는다. `espn-match.js`를 고치면 `ESPN_MATCH_JS`의 `?v=`를 올릴 것(`/live/*`는 브라우저 1일 캐시).
+- **라이브 폴링은 브라우저가 ESPN을 직접 부른다**(사용자 지정 2026-10 — 보는 사람마다 30초마다 서버를 부르면 Cloudflare 요청이 사람 수만큼 쌓여 하루 10만 건 한도를 넘길 수 있다). 점수 카드의 시계·스코어·최근 코멘트(`pollLiveOnce` → `espnLiveOf`)와 킥오프 감지(`checkKickoffTransition`)는 `site.api.espn.com` scoreboard(동부시간 날짜, ESPN 아스날 팀 id 359로 경기 찾기)·summary를 브라우저에서 받고, 3분에 한 번·ESPN 실패·경기 종료 때만 서버 일정(`fixtures&nocache=1`, 가장자리 캐시 20초)을 받는다. 펼친 라이브 상세·PC 패널·경기 모달·코멘트 탭도 진행 중 경기면 브라우저가 ESPN summary를 받아 `public/live/espn-match.js`의 `espnToMatch`(서버 `api/match.js`의 ESPN 예비 경로와 같은 파일)로 화면 모양을 만든다(`liveDetailFetch` → `espnDetailOf`). 라이브 중엔 평점·xG 같은 서버 전용 항목이 빠지고, 끝나면 서버 상세(PitchAPI `match`)다. ESPN 실패·카드와 ESPN의 홈/원정 불일치(중립 경기 등)면 서버(`match`, 진행 중 경기는 메모리·가장자리 캐시 20초)로 받는다. `espn-match.js`를 고치면 `ESPN_MATCH_JS`의 `?v=`를 올릴 것(`/live/*`는 브라우저 1일 캐시).
 - `window.testLiveMatch(opts)` / `window.testLiveStop()` are console-invokable dev helpers that monkey-patch `apiFetch` to simulate an in-progress live match (mock scores/clock/events), for testing the live-polling UI without waiting for a real live match.
 
 ### Backend (`arsenal-dashboard/api/*.js`)
@@ -123,15 +123,28 @@ Real data sources in use (verified against source, not the stale README below):
 |---|---|---|
 | Fixtures, results, match detail (events/stats/lineup) | ESPN's public site API (`site.api.espn.com`) | none |
 | League standings (incl. European qualification/relegation zone colors) | ESPN's public site API (`site.api.espn.com/apis/v2/sports/soccer/eng.1/standings`) | none |
-| Goals/assists/clean-sheets leaderboard | Fotmob's internal stats JSON (`data.fotmob.com`) | none |
-| Squad list/stats/photos | Pre-scraped `public/data/players.json` (see `fotmob_auto_push.bat` above) + FPL's public API as a photo/stat fallback | none |
+| PL·유럽대항전 일정/결과, 순위(직접 계산), 경기 상세, 득점 순위·이주의 팀·선수 기록(경기별 `/players` 합산), 예상 XI, 승부예측 일정 | PitchAPI (`api.pitchapi.dev/v1`, `api/_pitch.js`) — 2026-12 Fotmob 대체 | `PITCHAPI_KEY` (X-API-KEY) |
+| 컵대회(FA컵·리그컵·커뮤니티 실드)·친선 일정, 라이브 코멘트, 순위 진출권 구간 | ESPN | none |
+| Squad list/stats/photos | 1군: 이번 시즌 PitchAPI 라인업에 아스날로 든 선수(`pa:agg`). 유스: `public/data/players.json`(옛 Fotmob 스크래퍼 스냅샷, 1군에 든 선수는 이름으로 빼고 합친다) | none |
 | Injuries | FPL's public API | none |
 | News | BBC/Sky RSS + Guardian Open Platform | `GUARDIAN_API_KEY` (Guardian only) |
 | History (trophies/managers/legends/timeline) | Static hand-curated JSON in `public/data/*.json`, photos sourced from Wikipedia/Wikimedia | none |
 | Korean translation of news/SNS/YouTube text | Google Cloud Translation API v2 (GCP project `arsenal-506800`) | `GOOGLE_TRANSLATE_API_KEY` |
 | YouTube videos (media tab) | YouTube Data API v3 first (uploads playlist + video status); falls back to the channel RSS feed, then to the last successful list in instance memory — the RSS feed has had full outages (404/500 for every channel). The KV copy (`videos:last:{channelId}`) was removed in 2026-10 (user decision: RSS is already the backup, and the R2 `videos.json` keeps the previous list for 15 minutes) | `YOUTUBE_API_KEY` |
 
-**출장정지 수동 입력**: Fotmob 결장자 목록(`matchDetails`의 `lineup.unavailable`)은 정지를 늦게 올린다(올리세 챔스 퇴장 건). 이럴 땐 `football.js`의 `MANUAL_ABSENCES`에 `{Fotmob 경기 id: [{team, id, name}]}`로 직접 넣는다. 정지가 아닌 결장(가족 사유 등 — 키미히 뮌헨전)은 `type:'absent', note:'개인 사유'`를 붙이면 화면에 "결장"으로 나온다. 항목 모양을 바꾸면 `UNAVAIL_KEY`의 버전을 올려 옛 캐시를 버릴 것. 직전 경기 퇴장으로 정지를 자동 판정하는 로직은 사용자 지정으로 넣지 않는다(징계 경기 수·항소 취소를 코드로 알 수 없다).
+**출장정지 수동 입력**: PitchAPI엔 경기별 결장자 목록이 없다(Fotmob 시절에도 정지를 늦게 올렸다 — 올리세 챔스 퇴장 건). 부상은 FPL이 채우고, 정지·기타 결장은 `football.js`의 `MANUAL_ABSENCES`에 `{PitchAPI 경기 id(m_…): [{team: 팀 id(t_…), id: 선수 id(p_…), name}]}`로 직접 넣는다. 정지가 아닌 결장(가족 사유 등 — 키미히 뮌헨전)은 `type:'absent', note:'개인 사유'`를 붙이면 화면에 "결장"으로 나온다. 항목 모양을 바꾸면 `UNAVAIL_KEY`의 버전을 올려 옛 캐시를 버릴 것. 직전 경기 퇴장으로 정지를 자동 판정하는 로직은 사용자 지정으로 넣지 않는다(징계 경기 수·항소 취소를 코드로 알 수 없다).
+
+### PitchAPI (`api/_pitch.js`, 2026-12 Fotmob 대체)
+
+Fotmob이 2026-12부터 모든 데이터 요청에 Cloudflare Turnstile 토큰을 요구해(403 `TURNSTILE_SILENT`) 데이터 출처를 PitchAPI로 통째로 바꿨다(사용자 지정 — 서명·중계 등 우회는 하지 않는다). 키는 대시보드 비밀 `PITCHAPI_KEY`(헤더 `X-API-KEY`). free 플랜: 하루 15,000건(00:00 UTC 초기화), 이번·직전 시즌만 읽는다. id는 문자열(`l_`/`m_`/`t_`/`p_`) — PL `l_4WFCIZ`, UCL `l_0bfbkO`, UEL `l_38d9HA`, 아스날 `t_1gkhxH`. 상업 이용·재배포 허용, 출처 표기 불필요.
+
+- **리그 경기 목록**(`leagueList`): 메모리 → KV `pa:list:v1:{리그}:{시즌}`(바뀔 때만 씀) → 원본. 원본이 실패하면 KV 마지막 값. 목록엔 라운드가 없다.
+- **크론 동기화**(`syncSeason`, `cloudflare/snapshots.js`가 1분 크론에서 직접 부른다 — 공개 엔드포인트 아님, 상태는 R2 `pa-sync.json`): 끝나고 3시간 지난 PL 전 경기 + 아스날 유럽대항전의 `/players`·`/lineups`·`/events`(아스날 경기는 `/shots`도)를 받아 경기 요약 `pa:ms:v1:{id}`와 시즌 합계 `pa:agg:v1:{시즌}`(선수별 합계·팀별 최근 선발·라운드별 이주의 팀 후보·경기별 xG), 아스날 슈팅 `pa:shots:v1:{시즌}`, 라운드·심판·경기장 `pa:meta:v1:{시즌}`을 쌓는다. 한 번에 PitchAPI 8회(경기 2개 남짓), 남은 일이 있으면 1분, 없으면 10분마다. 처음엔 시즌 전체를 채우느라 약 1,000회(2시간쯤) 걸린다.
+- 득점 순위·이주의 팀(평점 4-3-3, Fotmob 자체 선정 아님)·선수 상세·팀 모달·예상 XI·1군 명단은 이 합계를 읽는다(원본 호출 0). `pa:agg`는 약 270KB라 `football.js`의 `paKV`가 1분 메모리에 둔다.
+- **PitchAPI에 없는 것**: 순위표(PL 결과로 직접 계산, 진출권 구간만 ESPN note), 잉글랜드 컵대회·친선(ESPN 팀 일정 — 지난 경기 `schedule`, 다가오는 경기 `schedule&fixture=true`), 경기별 결장자(FPL + `MANUAL_ABSENCES`), 팀 색, 선수 특성 레이더·히트맵·경력·계약·시장가치, 이적·루머(`type=transfers`는 빈 값 → 화면이 숨김), 감독 기록(`managerStats`는 KV `mgrStats:last:{id}`가 있을 때만), 예정 경기 상대전적(`/h2h`가 끝난 경기에만 값을 줘서 `h2hFromLists`로 이번·직전 시즌 목록에서 만든다).
+- 라인업 좌표: `pitch_x`는 깊이(GK 0.1 → FW 0.87), `pitch_y`는 가로. 가로 피치(예상 XI)는 `{x: pitch_x, y: pitch_y}`, 세로 피치(경기 모달·이주의 팀)는 `{x: 1 - pitch_y, y: pitch_x}`. `position_id`는 선발이면 Fotmob과 같은 포메이션 슬롯 코드, 교체 명단이면 0~3.
+- 옛 Fotmob 숫자 id로 저장된 KV(`match:*`, `predxiRec:*`, `unavail:v6:*`, `results:v3:*`, `player:*`, `playerSeason:*`, `pk:*`)는 지우지 않았다. 옛 시즌 결과·경기 상세는 그 캐시로 답하고, 없으면 ESPN(날짜·팀 이름 메타)으로 간다.
+- `cloudflare/fotmob-sign.js`(x-mas 서명)는 `www/data.fotmob.com` 요청에만 걸리는데 이제 그런 요청이 없어 동작하지 않는다. `api/_whoami.js`(문제 은행 생성 스크립트 전용)와 `career.js`의 엠블럼 프록시(`images.fotmob.com` 이미지 CDN)는 Fotmob을 그대로 쓴다.
 
 `football.js`'s fixtures/results logic has two non-obvious pieces of handling worth preserving if you touch it:
 - One-off branded pre-season tournaments (e.g. "Emirates Cup") aren't returned by the normal per-competition ESPN endpoints, since ESPN files them under their own league id each year. A supplemental `soccer/all/scoreboard` sweep over the near-term window fills this gap — don't remove it without another way to catch these.
@@ -194,7 +207,7 @@ Real data sources in use (verified against source, not the stale README below):
 
 ### 승부예측 (`api/pick.js`, 게임 목록의 두 번째 카드)
 
-프리미어리그 **현재 라운드 10경기**를 승·무·패로 예측한다. 일정·결과는 Fotmob 리그 데이터(`leagues?id=47`, 인스턴스 메모리 5분 캐시).
+프리미어리그 **현재 라운드 10경기**를 승·무·패로 예측한다. 일정·결과는 PitchAPI PL 경기 목록(`leagueList`, 메모리 5분 → KV 마지막 값), 라운드 번호는 크론이 쌓은 `pa:meta`(없는 경기는 날짜로 추정 — `roundsFor`). 2026-12 전환 전 예측은 Fotmob 경기 id에 붙어 있어 PitchAPI 경기와 짝지을 수 없으므로 `PA_SWITCH_AT` 전에 킥오프한 경기는 채점하지 않는다(이미 매긴 점수·옛 키는 그대로).
 
 - **현재 라운드**: 본 일정(중앙 킥오프 ±4일)의 마지막 경기가 아직 시작 안 한 라운드 중 가장 빠른 것. 연기돼 몇 주 밀린 경기가 옛 라운드를 계속 "현재"로 붙잡지 않게 하려는 규칙이다. 미래 라운드는 예측 불가, 지난 라운드는 결과 보기(연기 경기는 킥오프 전이면 예측 가능).
 - **잠금은 서버 시간 기준**: 킥오프가 지난 경기의 예측 변경은 서버가 무시한다(`isOpen`).
@@ -204,7 +217,7 @@ Real data sources in use (verified against source, not the stale README below):
 - **내 정보**(게임 목록 우측 톱니 → 상세모달 `#gmProfileModal`, 이적시장 모달과 같은 틀, `a=profile`): 승부예측 시즌·이번 달 순위, Who Am I 최고 기록·순위, 닉네임 변경(`a=nickcheck` 중복 확인 → `a=rename`), 비밀번호 변경(`a=password`). 둘 다 지금 비밀번호를 다시 확인한다(로그인과 같은 실패 잠금).
 - **닉네임 변경은 계정 키를 바꾸지 않는다.** 예측·랭킹·Who Am I 기록이 전부 가입 닉네임의 정규화 값(`pk:user:{키}`, 보드 멤버, `@{키}`)에 붙어 있어서, 키를 옮기는 대신 표시 이름(`u.n`, `pk:names`)만 바꾸고 로그인용 별칭 `pk:alias:{새 닉네임}` → 키를 둔다. 로그인은 지금 닉네임으로만 되고(`findAccount`), 가입 닉네임은 키라서 바꾼 뒤에도 남이 못 쓰며, 그 사이 거쳐 간 닉네임은 다음 변경 때 풀린다. 30일에 한 번(띄어쓰기·대소문자만 바꾸는 건 예외). 가입과 변경이 같은 이름을 동시에 잡으면 둘 다 확인 후 양보한다.
 - 토큰의 표시 이름은 옛것일 수 있다(다른 기기에서 변경) — `me`/`profile`에서만 `pk:names`를 읽어 고친 토큰을 내려 준다. 비밀번호를 바꿔도 다른 기기의 기존 로그인 토큰은 그대로 유효하다(KV 없이 확인하는 서명 토큰이라).
-- 팀 한국어 이름은 `KO_TEAM`(Fotmob 팀 id) — 승격팀이 바뀌면 여기에 추가한다. 없으면 Fotmob 짧은 영문 이름이 나온다.
+- 팀 한국어 이름은 `KO_TEAM_PA`(PitchAPI 팀 id) — 승격팀이 바뀌면 여기에 추가한다(영문 이름으로 찾는 `KO_BY_NAME`도 있다). 없으면 PitchAPI 영문 이름이 나온다. `KO_TEAM`(Fotmob id)은 옛 값 표시용.
 
 ### 커리어 모드 이벤트 배경 (`public/img/career-scenes/`)
 
