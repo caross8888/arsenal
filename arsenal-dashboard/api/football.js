@@ -556,9 +556,13 @@ function mapLiveSquadMember(p){
 async function fetchFirstTeamRosterLive(){
   const agg = await paKV(AGG_KEY(currentSeason()));
   if(!agg) return [];
-  const since = predxiWindowClose();
-  return arsenalRosterFromAgg(agg)
-    .filter(p => p.last && Date.parse(p.last) >= since - 7 * 86400000)
+  const roster = arsenalRosterFromAgg(agg);
+  // 이적시장이 닫힌 뒤에도 뛴 선수만(나간 선수 빼기). 합계가 아직 덜 찼으면(크론이 채우는 중)
+  // 가장 최근 경기 기준 30일로 넓혀서 명단이 통째로 비지 않게 한다.
+  const latest = Math.max(0, ...roster.map(p => Date.parse(p.last) || 0));
+  const since = Math.min(predxiWindowClose() - 7 * 86400000, latest - 30 * 86400000);
+  return roster
+    .filter(p => p.last && Date.parse(p.last) >= since)
     .map(mapLiveSquadMember)
     .sort((a, b) => (Number(a.jersey) || 99) - (Number(b.jersey) || 99));
 }

@@ -388,6 +388,8 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     ...lists[PA.PL].filter(m => settled(m) && !agg.done[m.id]).map(m => ({m, lg: PA.PL})),
     ...EURO_LEAGUES.flatMap(lg => (lists[lg] || []).filter(m => isOurs(m) && settled(m) && !agg.done[m.id]).map(m => ({m, lg}))),
   ];
+  // 아스날 경기 먼저, 그다음 최근 경기부터 — 처음 채울 때(약 2시간) 1군 명단·선수 상세·예상 XI가 몇 분 안에 뜨게
+  needStats.sort((x, y) => (isOurs(y.m) - isOurs(x.m)) || (Date.parse(y.m.t) - Date.parse(x.m.t)));
   // 합계가 먼저(화면에 바로 보이는 값), 라운드는 남는 예산으로. 합계엔 라운드가 필요하니 그 경기 정보부터.
   for(const {m, lg} of needStats){
     const need = (meta[m.id] ? 0 : 1) + 3 + (isOurs(m) ? 1 : 0);
