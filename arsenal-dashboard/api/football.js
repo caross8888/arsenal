@@ -1,6 +1,6 @@
 import {HEAT_KEY, playerHeatmap} from './_heatmaps.js';
 import {ARTETA_KEY, artetaStats} from './_arteta.js';
-import {RECORD_KEY, careerRows, clubChanges} from './_records.js';
+import {RECORD_KEY, careerRows} from './_records.js';
 // api/football.js — Vercel Serverless Function
 import { applyGlossary } from './_glossary.js';
 import { predictXI, isCupMatch } from './_lineup.js';
@@ -1984,16 +1984,15 @@ export default async function handler(req, res) {
       }
 
     } else if(type === 'squad'){
-      // 유스 명단은 정적 자료와 교차 확인하고, 구단 변동은 출전 기록으로만 판단한다.
+      // 아카데미 명단은 players.json에서 읽고 Pitch 경기 명단은 1군 후보로 사용한다.
       const liveFirstTeamPromise = fetchFirstTeamRosterLive().catch(() => []); // 실패하면 아래 academy만이라도 노출
       const pjPromise = fetch(selfOrigin(req) + '/data/players.json', {signal: AbortSignal.timeout(8000)})
         .then(r => { if(!r.ok) throw new Error('players.json 로드 실패'); return r.json(); });
-      const [liveFirstTeam, pjData, books] = await Promise.all([liveFirstTeamPromise, pjPromise.catch(() => ({players:[]})), recordBooks()]);
-      // 1군(PitchAPI 라인업)에 이미 든 유스 선수는 players.json 쪽(옛 Fotmob id)을 뺀다 — id 체계가 달라 이름으로 비교한다
+      const [matchRoster, pjData] = await Promise.all([liveFirstTeamPromise, pjPromise.catch(() => ({players:[]}))]);
+      // 경기 명단에 포함된 오닐, 하시, 새먼은 아카데미에 표시한다.
+      const academyPitchIds = new Set(['p_2FEEMn', 'p_1iX1UO', 'p_4NmCnH']);
+      const liveFirstTeam = matchRoster.filter(p => !academyPitchIds.has(p.id));
       const nameKey = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
-      const academyNames = new Set((pjData.players || []).filter(p =>
-        (p.squadLevels || [p.squadLevel]).includes('academy')).map(p => nameKey(p.name)).filter(Boolean));
-      for(const p of liveFirstTeam) p.academyListed = academyNames.has(nameKey(p.name));
       const firstNames = new Set(liveFirstTeam.map(p => nameKey(p.name)));
       const academyOnly = (pjData.players || []).filter(p => {
         const levels = p.squadLevels || [p.squadLevel || 'first'];
@@ -2024,7 +2023,7 @@ export default async function handler(req, res) {
       });
 
       result = {
-        clubChanges: clubChanges(books[0][1], books[1][1], PA.ARSENAL),
+        rosterVersion: 2,
         squad: liveFirstTeamFilled.concat(academyOnly.map(p => {
           const live = liveById[p.id];
           if(live){

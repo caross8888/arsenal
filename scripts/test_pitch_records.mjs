@@ -3,7 +3,7 @@ import {HEAT_KEY, emptyHeatmaps, addMatchHeatmaps, playerHeatmap} from '../arsen
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
-import {emptyRecords, recordMatch, RECORD_KEY, careerRows, clubChanges, managerSeasons} from '../arsenal-dashboard/api/_records.js';
+import {emptyRecords, recordMatch, RECORD_KEY, careerRows, managerSeasons} from '../arsenal-dashboard/api/_records.js';
 
 process.env.KV_REST_API_URL='https://test.invalid';
 process.env.KV_REST_API_TOKEN='test';
@@ -19,7 +19,13 @@ function fixture(i, home, diff, p=player){
     hn:home?'Arsenal':'Other',an:home?'Other':'Arsenal',sh:2+(home?diff:0),sa:2+(home?0:diff),
     lu:{[home?'home':'away']:{team:a,coach:'M. Arteta',xi:[p.id]}},ps:[p,bench]};
 }
+const academy = [
+  ['p_2FEEMn',1669872,"Ceadach O'Neill",'Ceadach O’Neill'],
+  ['p_1iX1UO',1800575,'Maalik Hashi','Maalik Hashi'],
+  ['p_4NmCnH',1787525,'Marli Salmon','Marli Salmon'],
+];
 const rows=[fixture(3,true,-1),fixture(1,false,1),fixture(2,true,0,{...player,st:0,min:20,g:0,as:1})];
+rows[0].ps.push(...academy.map(([id,,n])=>({...player,id,n,st:0,min:1,g:0})));
 const db=new Map(), get=k=>db.has(k)?JSON.stringify(db.get(k)):null;
 const agg=emptyAgg(), meta={};
 for(const row of rows){
@@ -50,7 +56,7 @@ let calls=0, archivedCalls=0;
 let archivedResponse;
 
 globalThis.fetch=async(url,opts)=>{
-  if(url.endsWith('/data/players.json')) return Response.json({players:[{name:'Test Player',squadLevel:'academy'}]});
+  if(url.endsWith('/data/players.json')) return Response.json({players:academy.map(([,id,,name])=>({id,name,squadLevel:'academy'}))});
   if(url.startsWith('https://test.invalid/mget/')) return Response.json({result:[]});
   if(url.endsWith('/matches/m_2/h2h') && archivedResponse){
     archivedCalls++;
@@ -83,9 +89,6 @@ assert.equal(career.length,2);
 assert.deepEqual(career[0],{teamId:a,team:'Arsenal',season,minutes:200,appearances:3,goals:2,assists:1,roles:{DM:2},last:rows[0].at});
 assert.deepEqual(managerSeasons(books,'24011',PA),[{season,matches:3,wins:1,draws:1,losses:1}]);
 assert.deepEqual(managerSeasons(books,'123',PA),[]);
-assert.equal(clubChanges(book,null,a).length,0);
-assert.equal(clubChanges(book,before,a)[0].from,'Other');
-assert.equal(clubChanges(before,book,a)[0].to,'Other');
 const call=async(type,id)=>{
   let result;
   await football({query:{type,id,...(type==='managerStats'?{nocache:'1'}:{})},headers:{host:'test.invalid'}},{setHeader(){},status(){return this;},json(d){result=d;}});
@@ -117,8 +120,13 @@ assert.equal(after.wins,manager.wins+1);
 await syncArteta(['CS','FAC','EFL'].map(short=>({...match,id:short,competition:{short}})),assets);
 assert.equal((await call('managerStats','24011')).matches,381);
 const squad=await call('squad');
-assert.equal(squad.clubChanges.length,1);
-assert.equal(squad.squad.find(p=>p.id==='p_1').academyListed,true);
+assert.equal(squad.rosterVersion,2);
+assert.equal('clubChanges' in squad,false);
+assert.deepEqual(squad.squad.find(p=>p.id==='p_1').squadLevels,['first']);
+for(const [pitchId, id,, name] of academy){
+  assert.ok(!squad.squad.some(p=>p.id===pitchId));
+  assert.deepEqual(squad.squad.filter(p=>p.name===name).map(p=>[p.id,p.squadLevels]),[[id,['academy']]]);
+}
 assert.deepEqual((await call('playerDetail','p_1')).career,career);
 assert.deepEqual((await call('playerDetail','p_1')).career,career);
 assert.deepEqual((await call('playerDetail','p_1')).heatmap.map(p=>p.count),[6,18]);
@@ -150,7 +158,7 @@ assert.equal(archivedCalls,1);
 assert.equal(calls,0);
 const html=readFileSync('arsenal-dashboard/public/index.html','utf8');
 const ui=vm.createContext({isArsenalTeam:t=>t.id===a,modalTeamName:t=>t.name});
-for(const name of ['gmEsc','pitchCareerHTML','pmSeasonClubMerged','seasonManagerHTML','squadRecordsHTML']){
+for(const name of ['gmEsc','pitchCareerHTML','pmSeasonClubMerged','seasonManagerHTML']){
   const start=html.indexOf('function '+name+'(');
   assert.ok(start>0);
   vm.runInContext(html.slice(start,html.indexOf('\nfunction ',start+1)),ui);
@@ -159,7 +167,6 @@ assert.match(ui.pitchCareerHTML(career),/수비형 미드필더/);
 assert.match(ui.pitchCareerHTML(career),/2회 · 100%/);
 assert.equal(ui.pmSeasonClubMerged({career},prev).name,'Other');
 assert.match(ui.seasonManagerHTML(manager),/15승 7무 2패/);
-assert.match(ui.squadRecordsHTML(squad.squad,squad.clubChanges),/Other → Arsenal/);
 assert.doesNotMatch(ui.pitchCareerHTML([{...career[0],team:'<test>'}]),/<test>/);
 const cardStart=html.indexOf('function renderH2HCard(');
 vm.runInContext(html.slice(cardStart,html.indexOf('\n}',cardStart)+2),ui);
