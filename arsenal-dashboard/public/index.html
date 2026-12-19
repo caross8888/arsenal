@@ -2924,7 +2924,7 @@ function loadSquadManager(){
     if(panel && !panel.classList.contains('showing-detail')) renderSqInjuryPanel();
     if(!isDesktopLayout() && allPlayers.length) renderSq(_sqActiveFilter);
     if(mgr.fotmobId){
-      apiFetchCached(FN+'/football?type=managerStats&id='+mgr.fotmobId, 'sqMgrStats', function(data){
+      apiFetchCached(FN+'/football?type=managerStats&scope=official&id='+mgr.fotmobId, 'sqMgrStatsOfficial_'+mgr.fotmobId, function(data){
         _sqManagerData=Object.assign({}, mgr, data);
         var panel2=document.getElementById('sqDetailPanel');
         if(panel2 && !panel2.classList.contains('showing-detail')) renderSqInjuryPanel();
@@ -2939,6 +2939,18 @@ function calcAge(iso){
   var age=n.getFullYear()-b.getFullYear();
   if(n.getMonth()<b.getMonth()||(n.getMonth()===b.getMonth()&&n.getDate()<b.getDate())) age--;
   return age;
+}
+// 시즌별 전적과 합계 모두 공식 대회만 사용한다.
+function seasonManagerHTML(mgr){
+  if(!mgr.seasons || !mgr.seasons.length) return '';
+  var h='<div class="mm-card-title" style="padding:14px 14px 4px">시즌 전적</div>'
+    +'<div class="pm-section-sub" style="padding:0 14px 10px">PL · 챔피언스리그 · 유로파리그 중 감독이 확인된 공식 경기</div>';
+  mgr.seasons.forEach(function(r){
+    h+='<div class="pm-career-row"><div><b>'+gmEsc(r.season)+'</b>'
+      +'<div class="pm-career-period">'+r.matches+'경기 · 승률 '+Math.round(100*r.wins/r.matches)+'%</div></div>'
+      +'<div class="pm-career-stat">'+r.wins+'승 '+r.draws+'무 '+r.losses+'패</div></div>';
+  });
+  return h;
 }
 function renderSqManagerSection(){
   var mgr=_sqManagerData;
@@ -2965,6 +2977,7 @@ function renderSqManagerSection(){
     });
     html+='</div>';
   }
+  html+=seasonManagerHTML(mgr);
   if(mgr.matches!==undefined){
     var mTotal = mgr.matches||0;
     var winRate = mTotal ? Math.round(mgr.wins/mTotal*100) : 0;
@@ -2973,7 +2986,7 @@ function renderSqManagerSection(){
       {lbl:'무승부', val:mgr.draws, color:'var(--amber)'},
       {lbl:'패배', val:mgr.losses, color:'var(--loss)'},
     ];
-    html+='<div class="mm-card-title" style="padding:14px 14px 0;">전적</div>';
+    html+='<div class="mm-card-title" style="padding:14px 14px 0;">'+(mgr.scope==='official'?'표시 시즌 공식 경기 합계':'기존 통산 기록')+'</div>';
     html+='<div style="display:flex;gap:16px;padding:16px 14px 10px;align-items:stretch;">';
     html+='<div class="stat-box" style="flex:0 0 108px;display:flex;flex-direction:column;justify-content:center;">';
     html+='<div class="stat-box-val" style="font-size:40px;">'+mTotal+'</div>';
@@ -3046,6 +3059,7 @@ function renderSqManagerModalContent(){
   // 전적(경기/승/무/패) — Fotmob 감독 페이지 스타일: 왼쪽에 총 경기수를 큰
   // 숫자로, 오른쪽에 승/무/패를 막대그래프로 세로 나열. 막대 길이는 총
   // 경기수 대비 비율.
+  h+=seasonManagerHTML(mgr);
   if(mgr.matches!==undefined){
     var mTotal = mgr.matches||0;
     var winRate = mTotal ? Math.round(mgr.wins/mTotal*100) : 0;
@@ -3054,7 +3068,7 @@ function renderSqManagerModalContent(){
       {lbl:'무승부', val:mgr.draws, color:'var(--amber)'},
       {lbl:'패배', val:mgr.losses, color:'var(--loss)'},
     ];
-    h+='<div class="mm-card-title" style="padding:14px 14px 0;">전적</div>';
+    h+='<div class="mm-card-title" style="padding:14px 14px 0;">'+(mgr.scope==='official'?'표시 시즌 공식 경기 합계':'기존 통산 기록')+'</div>';
     h+='<div style="display:flex;gap:16px;padding:16px 14px 10px;align-items:stretch;">';
     h+='<div class="stat-box" style="flex:0 0 108px;display:flex;flex-direction:column;justify-content:center;">';
     h+='<div class="stat-box-val" style="font-size:40px;">'+mTotal+'</div>';
@@ -5062,6 +5076,7 @@ function loadSquad(){
   apiFetchCached(FN+'/football?type=squad', 'squad', function(data){
     withMinLoading(document.getElementById('sqGrid'), _t0, function(){
       allPlayers=data.squad||[];
+      _clubChanges=data.clubChanges||[];
       renderSq(_sqActiveFilter);
       // 부상 데이터가 먼저 와서 PC 부상자 현황이 그려졌다면, 선수단 사진(Fotmob)으로 다시 그린다
       var panel=document.getElementById('sqDetailPanel');
@@ -5148,6 +5163,27 @@ function posShortFor(p){
   var key=(p.position||'').toLowerCase().replace(/_/g,'').replace(/-/g,'').replace(/ /g,'');
   return POS_SHORT[key]||p.posGroup||'';
 }
+var _clubChanges=[];
+function squadRecordsHTML(players, changes){
+  var youth=players.filter(function(p){return p.academyListed;});
+  if(!youth.length && !changes.length) return '';
+  var h='<summary style="cursor:pointer;font-weight:700;padding:12px">선수단 변동'
+    +(changes.length?' · 출전팀 변경 '+changes.length+'건':'')
+    +(youth.length?' · 유스 명단 일치 '+youth.length+'명':'')+'</summary>';
+  if(changes.length){
+    h+='<div style="padding:0 12px 8px;color:var(--text-secondary)">이번 시즌과 직전 시즌의 출전 기록을 비교했습니다. 이적·임대 여부는 알 수 없습니다.</div>';
+    changes.forEach(function(c){
+      h+='<div class="pm-career-row"><b>'+gmEsc(c.name)+'</b><span>'+gmEsc(c.from)+' → '+gmEsc(c.to)+'</span></div>';
+    });
+  }
+  if(youth.length){
+    h+='<div style="padding:12px;color:var(--text-secondary)">유스 명단과 이름이 일치하는 1군 경기 명단 선수</div>';
+    youth.forEach(function(p){
+      h+='<div class="pm-career-row"><b>'+gmEsc(p.name)+'</b><span>'+(p.appearances?p.appearances+'경기 출전':'교체 명단')+'</span></div>';
+    });
+  }
+  return h;
+}
 function renderSq(filter){
   var el=document.getElementById('sqGrid');
   var SQ_GROUP_ORDER={GK:0,DF:1,MF:2,FW:3};
@@ -5161,6 +5197,15 @@ function renderSq(filter){
     el.appendChild(buildSqManagerBanner());
   }
 
+  if(filter==='all' && _sqActiveLevel==='first'){
+    var records=squadRecordsHTML(list,_clubChanges);
+    if(records){
+      var details=document.createElement('details');
+      details.style.cssText='grid-column:1/-1;background:var(--surface2);border:1px solid var(--border-bright);border-radius:12px;font-size:12px';
+      details.innerHTML=records;
+      el.appendChild(details);
+    }
+  }
   var POS_GROUP_CLS={GK:'gk',DF:'df',MF:'mf',FW:'fw'};
 
   list.forEach(function(p){
@@ -6441,7 +6486,7 @@ function openTrophyDetailModal(enc){
 // 계산이 끝날 때마다 여기 캐시해둬서 모달을 다시 열 때 "계산 중..." 없이
 // 바로 보이게 한다. 감독 그리드가 뜰 때 미리 한 번 계산해두므로(아래
 // renderManagersSection) 실제로는 거의 항상 캐시가 이미 채워져 있다.
-var _mgrGamesCache = {};
+var _mgrGamesCache = {}, _mgrSeasonCache = {};
 function openManagerModal(enc){
   var mgr;
   try{ mgr = JSON.parse(decodeURIComponent(enc)); }catch(e){ return; }
@@ -6465,7 +6510,7 @@ function openManagerModal(enc){
   // computeManagerGames가 끝나는 대로 조용히 채워 넣는다.
   var cached = _mgrGamesCache[mgr.id];
   var games = mgr.games ? mgr.games+'경기'
-    : cached !== undefined ? cached+'경기'
+    : cached !== undefined ? cached
     : mgr.tenureStart ? ''
     : '기록 없음';
   var html = '';
@@ -6490,6 +6535,7 @@ function openManagerModal(enc){
   html += '<div class="detail-info-cell"><div class="detail-info-val" id="mgrGamesVal">'+games+'</div><div class="detail-info-lbl">경기</div></div>';
   html += '<div class="detail-info-cell"><div class="detail-info-val">'+(mgr.trophies?mgr.trophies.length:0)+'회</div><div class="detail-info-lbl">우승</div></div>';
   html += '</div>';
+  if(mgr.tenureStart) html+='<div id="mgrSeasonResults">'+(_mgrSeasonCache[mgr.id]||'')+'</div>';
   // 바이오
   html += '<div class="mgr-modal-bio">'+mgr.bio+'</div>';
   // 트로피
@@ -6514,22 +6560,24 @@ function openManagerModal(enc){
   if(!mgr.games && cached===undefined && mgr.tenureStart) computeManagerGames(mgr);
 }
 
-// 현재 재임 중인 감독(tenureStart 있음)의 경기수 — Fotmob 감독 페이지가
-// 이미 집계해둔 coachStats(activeCareerEntry)를 그대로 받아온다(api/football.js
-// type=managerStats). 예전엔 부임 시즌부터 지금까지 시즌마다 전체 결과를
-// 통째로 받아와 친선전을 걸러내며 직접 셌는데(시즌 수만큼 API 호출),
-// Fotmob이 이미 계산해둔 값을 쓰면 호출 1번으로 끝난다. fotmobId가 없는
-// 경우(과거 데이터 보강 전)에만 예전 방식으로 폴백한다.
+// 아르테타는 공식 대회 집계만 표시한다.
 function computeManagerGames(mgr){
   var valEl = document.getElementById('mgrGamesVal');
   if(mgr.fotmobId){
-    apiFetch(FN+'/football?type=managerStats&id='+mgr.fotmobId).then(function(data){
-      var total = data.matches||0;
-      _mgrGamesCache[mgr.id] = total;
-      if(valEl) valEl.textContent = total+'경기';
+    apiFetch(FN+'/football?type=managerStats&scope=official&id='+mgr.fotmobId).then(function(data){
+      var label=data.matches!=null ? (data.scope==='official'?'표시 시즌 ':'기존 ')+data.matches+'경기' : '집계 중';
+      _mgrGamesCache[mgr.id] = label;
+      _mgrSeasonCache[mgr.id] = seasonManagerHTML(data);
+      if(valEl) valEl.textContent = label;
+      var panel=document.getElementById('mgrSeasonResults');
+      if(panel && valEl===document.getElementById('mgrGamesVal')) panel.innerHTML=_mgrSeasonCache[mgr.id];
     }).catch(function(){
       if(valEl) valEl.textContent = '기록 없음';
     });
+    return;
+  }
+  if(mgr.id==='mgr_arteta'){
+    if(valEl) valEl.textContent='기록 없음';
     return;
   }
   var tenureStart = mgr.tenureStart;
@@ -6551,7 +6599,7 @@ function computeManagerGames(mgr){
         total++;
       });
     });
-    _mgrGamesCache[mgr.id] = total;
+    _mgrGamesCache[mgr.id] = total+'경기';
     if(valEl) valEl.textContent = total+'경기';
   }).catch(function(){
     if(valEl) valEl.textContent = '기록 없음';
@@ -7684,9 +7732,11 @@ function modalTeamName(t, data){
 }
 function renderH2HCard(data){
   if(!data.h2h||!data.h2h.events||!data.h2h.events.length) return '';
-  var html='<div class="mm-card"><div class="mm-card-title">최근 상대전적</div><div style="padding:10px 14px 14px;">';
+  var games=data.h2h.events.filter(function(e){return e.homeScore!=null && e.awayScore!=null;});
+  if(!games.length) return '';
+  var html='<div class="mm-card"><div class="mm-card-title">최근 상대전적 · '+games.length+'경기</div><div style="padding:10px 14px 14px;">';
   var arsWins=0, oppWins=0, draws=0;
-  data.h2h.events.forEach(function(e){
+  games.forEach(function(e){
     var dateStr=e.date?e.date.slice(0,10).replace(/-/g,'.'):'';
     var hName=modalTeamName(e.homeTeam, data);
     var aName=modalTeamName(e.awayTeam, data);
@@ -13651,6 +13701,27 @@ var _pmCurrentSeasonSnapshot = null; // {competitions,shotmap,heatmap} — "이�
 //   - 겨울 이적: 나중에 간 팀을 쓴다(그 시즌의 "메인" 소속).
 //   - 임대: 원소속팀을 쓴다(임대 간 팀이 아니라).
 // 반환: {name, loanTeam} — loanTeam이 있으면 그 시즌에 임대로 뛴 팀.
+function pitchCareerHTML(rows){
+  var names={GK:'골키퍼',CB:'중앙 수비',FB:'측면 수비',DM:'수비형 미드필더',CM:'중앙 미드필더',AM:'공격형 미드필더',W:'윙어',ST:'스트라이커'};
+  var h='<div class="mm-card-title" style="padding:14px 14px 4px">시즌별 출전 기록</div>'
+    +'<div class="pm-section-sub" style="padding:0 14px 12px">확인된 PL 출전과 아스날 소속 유럽대항전 출전 기준</div>';
+  rows.forEach(function(c){
+    h+='<div class="pm-career-row"><div><b>'+gmEsc(c.team)+'</b><div class="pm-career-period">'+gmEsc(c.season)+'</div></div>'
+      +'<div style="text-align:right;font-size:12px">'+c.appearances+'경기 · '+c.minutes+'분<br>'+c.goals+'골 · '+c.assists+'도움</div></div>';
+    var roles=Object.keys(c.roles||{}).filter(function(k){return names[k];}).sort(function(a,b){return c.roles[b]-c.roles[a];});
+    var total=roles.reduce(function(n,k){return n+c.roles[k];},0);
+    if(!total) return;
+    h+='<div style="padding:4px 14px 16px;font-size:11px;color:var(--text-secondary)">선발 포지션 · '+total+'경기';
+    roles.forEach(function(k){
+      var pct=Math.round(100*c.roles[k]/total);
+      h+='<div style="display:grid;grid-template-columns:105px 1fr 72px;gap:6px;align-items:center;margin-top:8px">'
+        +'<span>'+names[k]+'</span><div class="pct-bar-wrap"><div class="pct-bar" style="background:var(--gold);width:'+pct+'%"></div></div>'
+        +'<span style="text-align:right">'+c.roles[k]+'회 · '+pct+'%</span></div>';
+    });
+    h+='</div>';
+  });
+  return h;
+}
 function pmSeasonClub(career, seasonName, youthCareer){
   if(!career || !career.length || !seasonName) return null;
   var m = /^(\d{4})\/(\d{4})$/.exec(seasonName);
@@ -13687,6 +13758,10 @@ function pmSeasonClub(career, seasonName, youthCareer){
 // 그것만 보면 그 시즌 내내 1군이었던 것처럼 보인다(실측: 오닐의 25-26 — 실제로는 대부분 U21).
 // 1군·유스 중 그 시즌을 더 오래 차지한 쪽을 쓴다. 같으면 1군을 우선한다.
 function pmSeasonClubMerged(p, seasonName){
+  if(p.career && p.career[0] && p.career[0].season){
+    var clubs=p.career.filter(function(c){return c.season===seasonName;});
+    return clubs.length ? {name:clubs.map(function(c){return c.team;}).join(' · '),teamId:clubs.length===1?clubs[0].teamId:null} : null;
+  }
   var senior = pmSeasonClub(p.career, seasonName);
   var youth  = pmSeasonClub(p.youthCareer, seasonName);
   if(!youth) return senior;
@@ -13985,9 +14060,9 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
     // 하부 리그 팀이면 조용히 숨긴다(자리는 gap만 남아 글자 위치가 흔들리지 않는다).
     var _pcCrest = isArsenalTeam({name:_pmPastClub.name})
       ? 'https://crests.football-data.org/57.png'
-      : (_pmPastClub.teamId ? 'https://images.fotmob.com/image_resources/logo/teamlogo/'+_pmPastClub.teamId+'.png' : '');
+      : fotmobCrest(_pmPastClub.teamId);
     h += (_pcCrest ? '<img src="'+_pcCrest+'" style="width:16px;height:16px;border-radius:50%;object-fit:contain" onerror="this.style.display=\'none\'">' : '')
-       + '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+_pmPastClub.name+'</span>';
+       + '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+gmEsc(_pmPastClub.name)+'</span>';
   } else if(rivalTeam){
     h += (rivalTeam.crest ? '<img src="'+rivalTeam.crest+'" style="width:16px;height:16px;border-radius:50%" onerror="this.style.display=\'none\'"> ' : '')+rivalTeam.name;
   } else if(onLoanOut){
@@ -14313,7 +14388,9 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
   // ── 경력 ──
   if(!(career && career.length) && _pmPending) h += loadingHtml('경력 불러오는 중...', 'padding:32px 0', 'pm-pending');
   else if(!(career && career.length) && p._detailFailed) h += '<div class="loading-state" style="padding:32px 0"><span>경력을 불러오지 못했습니다</span></div>';
-  if(career && career.length){
+  else if(!career.length) h+='<div class="loading-state" style="padding:32px 0"><span>수집된 출전 기록이 없습니다</span></div>';
+  if(career.length && career[0].season) h+=pitchCareerHTML(career);
+  else if(career.length){
     // 기록 탭의 하위탭과 동일하게, 상위 탭(.live-tabs) 바로 아래 선을
     // 하나 그어서 기본정보 탭(.detail-info-grid 상단 테두리)과 톤을 맞춘다.
     h += '<div class="mm-card-title" style="padding:14px 14px 4px;color:var(--text);font-size:12px;border-top:1px solid var(--border-bright);">경력</div>';

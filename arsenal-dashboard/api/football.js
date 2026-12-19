@@ -1,3 +1,4 @@
+import {RECORD_KEY, careerRows, clubChanges, managerSeasons} from './_records.js';
 // api/football.js — Vercel Serverless Function
 import { applyGlossary } from './_glossary.js';
 import { predictXI, isCupMatch } from './_lineup.js';
@@ -82,7 +83,7 @@ const KV_TOKEN = process.env.KV_REST_API_TOKEN;
 // 다시 받아 같은 키에 덮어쓴다. playerSeason은 영구 저장이라 잘못 들어간 값이
 // 스스로는 안 고쳐지고, player:*(7일 TTL)도 응답에 필드가 추가되면(예: seasons)
 // 옛 스냅샷을 그대로 내보내는 동안 프론트가 그 필드 없이 그려야 해서 같이 건다.
-const PLAYER_SEASON_SCHEMA = 6;
+const PLAYER_SEASON_SCHEMA = 7;
 const KV_TTL_SEC = 7 * 24 * 60 * 60; // 일주일 지나면 자동 만료 — 안 쓰는 선수 데이터가 무한정 안 쌓이게
 
 async function kvSetPlayer(id, data){
@@ -325,6 +326,11 @@ function paKV(key){
 // Fotmob 팀 API 한 번에 들어 있던 일정·순위·스쿼드를 PitchAPI 리그 경기 목록(_pitch.js leagueList)과
 // 크론이 쌓은 시즌 합계(pa:agg)에서 만든다. 리그 목록은 메모리 → KV → 원본 순이고 원본이 실패하면
 // KV의 마지막 성공값으로 답한다.
+
+async function recordBooks(){
+  const seasons = [currentSeason(), seasonName(seasonStartYear()-1)];
+  return Promise.all(seasons.map(async season => [season, await paKV(RECORD_KEY(season))]));
+}
 
 // 유럽대항전 라운드 표기 → 프론트 getRoundLabel이 읽는 토큰. 숫자는 리그페이즈 경기 차수.
 function normalizeCupRound(raw){
@@ -1976,19 +1982,16 @@ export default async function handler(req, res) {
       }
 
     } else if(type === 'squad'){
-      // 1군은 스크래퍼 없이 Fotmob 팀 API로 실시간 조회(KV 6시간 캐시) —
-      // 아카데미(U21/U18)는 아직 이 방식으로 못 옮겨서(Fotmob이 U18 스쿼드
-      // 자체를 이 API로 안 줌) players.json 정적 스냅샷을 그대로 쓴다.
-      // players.json 실패해도 1군 자체는 떠야 하므로 별도로 감싼다.
-      // liveFirstTeam(KV 조회, 미스면 Fotmob까지)과 players.json fetch는
-      // 서로 의존관계가 없는데 순서대로 await하면 시간이 그냥 더해져서
-      // 느려진다 — 동시에 시작해서 병렬로 기다린다.
+      // 유스 명단은 정적 자료와 교차 확인하고, 구단 변동은 출전 기록으로만 판단한다.
       const liveFirstTeamPromise = fetchFirstTeamRosterLive().catch(() => []); // 실패하면 아래 academy만이라도 노출
       const pjPromise = fetch(selfOrigin(req) + '/data/players.json', {signal: AbortSignal.timeout(8000)})
         .then(r => { if(!r.ok) throw new Error('players.json 로드 실패'); return r.json(); });
-      const [liveFirstTeam, pjData] = await Promise.all([liveFirstTeamPromise, pjPromise]);
+      const [liveFirstTeam, pjData, books] = await Promise.all([liveFirstTeamPromise, pjPromise.catch(() => ({players:[]})), recordBooks()]);
       // 1군(PitchAPI 라인업)에 이미 든 유스 선수는 players.json 쪽(옛 Fotmob id)을 뺀다 — id 체계가 달라 이름으로 비교한다
       const nameKey = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+      const academyNames = new Set((pjData.players || []).filter(p =>
+        (p.squadLevels || [p.squadLevel]).includes('academy')).map(p => nameKey(p.name)).filter(Boolean));
+      for(const p of liveFirstTeam) p.academyListed = academyNames.has(nameKey(p.name));
       const firstNames = new Set(liveFirstTeam.map(p => nameKey(p.name)));
       const academyOnly = (pjData.players || []).filter(p => {
         const levels = p.squadLevels || [p.squadLevel || 'first'];
@@ -2019,6 +2022,7 @@ export default async function handler(req, res) {
       });
 
       result = {
+        clubChanges: clubChanges(books[0][1], books[1][1], PA.ARSENAL),
         squad: liveFirstTeamFilled.concat(academyOnly.map(p => {
           const live = liveById[p.id];
           if(live){
@@ -2083,7 +2087,7 @@ export default async function handler(req, res) {
     } else if(type === 'playerDetail'){
       // 선수 상세모달(기록 탭) — 크론이 쌓은 시즌 합계(pa:agg: PL 전 선수 + 아스날 유럽대항전)와 아스날 슈팅
       // (pa:shots)로 만든다. 공격 레이더는 PL 기록으로 계산한다. PitchAPI에는 히트맵·
-      // 경력·계약·시장가치가 없어 빈 값이고, 화면은 그 탭/칸을 숨긴다. 시즌은 PitchAPI가 읽는 이번·직전 시즌만.
+      // 계약·시장가치가 없다. 경력은 이번·직전 시즌의 확인된 출전 기록으로 구성한다.
       // 옛 Fotmob 숫자 id(아카데미 정적 스냅샷 등)는 KV에 남은 마지막 값으로만 답한다.
       const playerId = String(req.query.id || '');
       if(!playerId) throw new Error('id 파라미터 필요');
@@ -2101,14 +2105,19 @@ export default async function handler(req, res) {
       }
       const seasonName_ = wantPrevSeason ? requestedSeasonName : curName;
       if(wantPrevSeason && seasonName_ !== prevName) return res.status(404).json({error: '시즌 없음'});
+      const books = await recordBooks();
+      const career = careerRows(books, playerId);
+      const seasonBooks = books.filter(([,book]) => book?.players?.[playerId]);
+      const hasNewSeason = cached => cached.season !== curName ||
+        seasonBooks.some(([season]) => !cached.seasons?.some(s => s.name === season));
       if(wantPrevSeason){
         const cached = await kvGetPlayerSeason(playerId, seasonName_);
-        if(cached && cached.schemaV === PLAYER_SEASON_SCHEMA) return res.json(cached);
+        if(cached && cached.schemaV === PLAYER_SEASON_SCHEMA) return res.json({...cached, career});
       }
       if(!wantPrevSeason && !nocache){
         const cachedLive = await kvGetJSON('player:' + playerId);
-        if(cachedLive && cachedLive.competitions && cachedLive.schemaV === PLAYER_SEASON_SCHEMA && cachedLive.src === 'pa'){
-          return res.json(Object.assign({}, cachedLive, {changedOther: false, changedTraits: false, fromCache: true}));
+        if(cachedLive && cachedLive.competitions && cachedLive.schemaV === PLAYER_SEASON_SCHEMA && cachedLive.src === 'pa' && !hasNewSeason(cachedLive)){
+          return res.json(Object.assign({}, cachedLive, {career, changedOther: false, changedTraits: false, fromCache: true}));
         }
       }
       const [aggCur, aggPrev, shotsAll, prof, ucl] = await Promise.all([
@@ -2196,13 +2205,15 @@ export default async function handler(req, res) {
         id: playerId, src: 'pa', profile,
         season: seasonName_, seasons,
         preferredFoot: '', contractEnd: null,
-        competitions, shotmap, heatmap: [], traits: attackingRadar(agg, playerId), youthCareer: [], career: [],
+        competitions, shotmap, heatmap: [], traits: attackingRadar(agg, playerId), youthCareer: [], career,
       };
       if(!Object.keys(competitions).length && !prof) throw new Error('선수 기록 없음');
       if(!wantPrevSeason){
         const prevResult = await kvGetJSON('player:' + playerId);
         const strip = c => JSON.stringify(c, (k, v) => (k === 'percentileRank' || k === 'percentileRankPer90') ? undefined : v);
-        result.changedOther = !prevResult || strip(prevResult.competitions) !== strip(result.competitions)
+        result.changedOther = !prevResult || prevResult.season !== curName ||
+          JSON.stringify(prevResult.seasons) !== JSON.stringify(seasons) || strip(prevResult.competitions) !== strip(result.competitions)
+          || JSON.stringify(prevResult.career) !== JSON.stringify(career)
           || JSON.stringify(prevResult.shotmap) !== JSON.stringify(result.shotmap);
         result.changedTraits = JSON.stringify(prevResult?.traits) !== JSON.stringify(result.traits);
         // 바뀌었을 때만 쓴다(같은 값을 열 때마다 다시 쓰지 않는다)
@@ -2210,7 +2221,7 @@ export default async function handler(req, res) {
       } else if(aggPrev && Object.keys(competitions).length){
         // 직전 시즌 합계가 다 쌓였을 때만 영구 저장(크론이 아직 채우는 중이면 반쪽이 굳는다)
         const prevList = await leagueList(PA.PL, prevName, {maxAgeMs: 30 * 86400000}).catch(() => []);
-        const complete = prevList.length && prevList.filter(m => m.st === 'F').every(m => aggPrev.done[m.id]);
+        const complete = aggPrev.recordsReady && prevList.length && prevList.filter(m => m.st === 'F').every(m => aggPrev.done[m.id]);
         if(complete){
           result.schemaV = PLAYER_SEASON_SCHEMA;
           await kvSetPlayerSeason(playerId, seasonName_, result, teamId === ARSENAL_TEAM_ID ? null : PLAYER_SEASON_TTL_OTHER);
@@ -2312,14 +2323,25 @@ export default async function handler(req, res) {
       // 숨긴다). 응답 모양은 그대로 두고 빈 목록·창 없음으로 내려 화면이 이적시장 카드를 감춘다.
       result = {window: null, in: [], out: [], rumourIn: [], rumourOut: []};
     } else if(type === 'managerStats'){
-      // History 탭 현재 감독 경기수 — Fotmob 감독 페이지(coachStats)에서 받던 값. PitchAPI엔 감독 기록이 없어
-      // 마지막으로 받은 값(KV mgrStats:last:{id} — 관리자가 넣어 둘 수 있다)만 쓴다(사용자 지정).
-      // 없으면 실패 → 화면은 managers.json의 손으로 채운 값으로 그린다.
       const coachId = String(req.query.id || '');
       if(!coachId) throw new Error('id 파라미터 필요');
-      const last = await kvGetJSON(`mgrStats:last:${coachId}`);
-      if(!last) throw new Error('감독 기록 없음');
-      result = last;
+      if(coachId === '24011'){
+        // 옛 통산 기록은 대회별 검증이 불가능하므로 아르테타 전적에는 사용하지 않는다.
+        const seasons = managerSeasons(await recordBooks(), coachId, PA);
+        const sum = k => seasons.reduce((total, row) => total + row[k], 0);
+        result = {scope:'official', seasons};
+        if(seasons.length){
+          const matches = sum('matches'), wins = sum('wins'), draws = sum('draws');
+          Object.assign(result, {matches, wins, draws, losses:sum('losses'),
+            pointsPerGame:(3*wins + draws) / matches});
+        } else {
+          res.setHeader('Cache-Control','no-store');
+          return res.json(result);
+        }
+      } else {
+        result = await kvGetJSON('mgrStats:last:' + coachId);
+        if(!result) throw new Error('감독 기록 없음');
+      }
     }
 
     if(!nocache && !noMemCache) setCache(cacheKey, result);
