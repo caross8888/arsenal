@@ -11,7 +11,7 @@
 // 그래서 하나씩 만들며 외부 요청 수를 세고, BUDGET을 넘으면 남은 건 다음 분으로 넘긴다. 순위표·일정이 먼저,
 // 나머지는 오래된 순서. R2 쓰기·읽기(바인딩)는 이 한도에 안 들어간다.
 
-import {liveScore, syncSeason, seasonName, seasonStartYear} from '../arsenal-dashboard/api/_pitch.js';
+import {liveScore, syncSeason, syncArteta, seasonName, seasonStartYear} from '../arsenal-dashboard/api/_pitch.js';
 
 const SEC = 1000;
 // PitchAPI 경기별 기록 쌓기(_pitch.js syncSeason) — 득점 순위·이주의 팀·선수 기록·예상 XI가 이 합계(KV pa:agg)를 읽는다.
@@ -115,7 +115,7 @@ export async function publishLive(bucket, matches){
 }
 
 // call(name, query) → 핸들러 응답 JSON(200이 아니거나 no-store면 null) — worker.js가 넘겨준다.
-export async function runSnapshots(bucket, call, ctx){
+export async function runSnapshots(bucket, call, ctx, assets){
   if(!bucket) return console.error('[snapshot] R2 바인딩(DATA) 없음');
   const now = new Date().toISOString(), done = [], skipped = [];
   const prev = await readFile(bucket, 'home.json');
@@ -171,6 +171,9 @@ export async function runSnapshots(bucket, call, ctx){
       if(j.kind === 'part'){
         const data = await call('football', {type: j.type}).catch(() => null);
         if(!data || data.error) continue;   // 실패하면 직전 것을 둔다(화면은 너무 오래된 항목만 /api로 받는다)
+        if(j.type === 'fixtures' && data.matches){
+          await syncArteta(data.matches, assets).catch(e => console.warn('[snapshot] 감독 전적', e.message));
+        }
         if(!parts[j.type] || JSON.stringify(parts[j.type].data) !== JSON.stringify(data)) homeChanged = true;
         parts[j.type] = {at: now, built: now, data};
       } else {

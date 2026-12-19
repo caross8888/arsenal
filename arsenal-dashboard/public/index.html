@@ -2924,7 +2924,7 @@ function loadSquadManager(){
     if(panel && !panel.classList.contains('showing-detail')) renderSqInjuryPanel();
     if(!isDesktopLayout() && allPlayers.length) renderSq(_sqActiveFilter);
     if(mgr.fotmobId){
-      apiFetchCached(FN+'/football?type=managerStats&scope=official&id='+mgr.fotmobId, 'sqMgrStatsOfficial_'+mgr.fotmobId, function(data){
+      apiFetchCached(FN+'/football?type=managerStats&scope=official&v=3&id='+mgr.fotmobId, 'sqMgrStatsOfficialV3_'+mgr.fotmobId, function(data){
         _sqManagerData=Object.assign({}, mgr, data);
         var panel2=document.getElementById('sqDetailPanel');
         if(panel2 && !panel2.classList.contains('showing-detail')) renderSqInjuryPanel();
@@ -2943,14 +2943,14 @@ function calcAge(iso){
 // 시즌별 전적과 합계 모두 공식 대회만 사용한다.
 function seasonManagerHTML(mgr){
   if(!mgr.seasons || !mgr.seasons.length) return '';
-  var h='<div class="mm-card-title" style="padding:14px 14px 4px">시즌 전적</div>'
-    +'<div class="pm-section-sub" style="padding:0 14px 10px">PL · 챔피언스리그 · 유로파리그 중 감독이 확인된 공식 경기</div>';
+  var h='<details><summary style="cursor:pointer;padding:14px;font-weight:700;font-size:13px">시즌별 공식 전적</summary>'
+    +'<div class="pm-section-sub" style="padding:0 14px 10px">PL · 유럽대항전 · FA컵 · 리그컵 · 커뮤니티 실드<br>승부차기 전 점수 기준</div>';
   mgr.seasons.forEach(function(r){
     h+='<div class="pm-career-row"><div><b>'+gmEsc(r.season)+'</b>'
       +'<div class="pm-career-period">'+r.matches+'경기 · 승률 '+Math.round(100*r.wins/r.matches)+'%</div></div>'
       +'<div class="pm-career-stat">'+r.wins+'승 '+r.draws+'무 '+r.losses+'패</div></div>';
   });
-  return h;
+  return h+'</details>';
 }
 function renderSqManagerSection(){
   var mgr=_sqManagerData;
@@ -2986,7 +2986,7 @@ function renderSqManagerSection(){
       {lbl:'무승부', val:mgr.draws, color:'var(--amber)'},
       {lbl:'패배', val:mgr.losses, color:'var(--loss)'},
     ];
-    html+='<div class="mm-card-title" style="padding:14px 14px 0;">'+(mgr.scope==='official'?'표시 시즌 공식 경기 합계':'기존 통산 기록')+'</div>';
+    html+='<div class="mm-card-title" style="padding:14px 14px 0;">'+(mgr.scope==='official'?'아스날 공식 경기 통산':'기존 통산 기록')+'</div>';
     html+='<div style="display:flex;gap:16px;padding:16px 14px 10px;align-items:stretch;">';
     html+='<div class="stat-box" style="flex:0 0 108px;display:flex;flex-direction:column;justify-content:center;">';
     html+='<div class="stat-box-val" style="font-size:40px;">'+mTotal+'</div>';
@@ -3068,7 +3068,7 @@ function renderSqManagerModalContent(){
       {lbl:'무승부', val:mgr.draws, color:'var(--amber)'},
       {lbl:'패배', val:mgr.losses, color:'var(--loss)'},
     ];
-    h+='<div class="mm-card-title" style="padding:14px 14px 0;">'+(mgr.scope==='official'?'표시 시즌 공식 경기 합계':'기존 통산 기록')+'</div>';
+    h+='<div class="mm-card-title" style="padding:14px 14px 0;">'+(mgr.scope==='official'?'아스날 공식 경기 통산':'기존 통산 기록')+'</div>';
     h+='<div style="display:flex;gap:16px;padding:16px 14px 10px;align-items:stretch;">';
     h+='<div class="stat-box" style="flex:0 0 108px;display:flex;flex-direction:column;justify-content:center;">';
     h+='<div class="stat-box-val" style="font-size:40px;">'+mTotal+'</div>';
@@ -6564,8 +6564,8 @@ function openManagerModal(enc){
 function computeManagerGames(mgr){
   var valEl = document.getElementById('mgrGamesVal');
   if(mgr.fotmobId){
-    apiFetch(FN+'/football?type=managerStats&scope=official&id='+mgr.fotmobId).then(function(data){
-      var label=data.matches!=null ? (data.scope==='official'?'표시 시즌 ':'기존 ')+data.matches+'경기' : '집계 중';
+    apiFetch(FN+'/football?type=managerStats&scope=official&v=3&id='+mgr.fotmobId).then(function(data){
+      var label=data.matches!=null ? (data.scope==='official'?'통산 ':'기존 ')+data.matches+'경기' : '집계 중';
       _mgrGamesCache[mgr.id] = label;
       _mgrSeasonCache[mgr.id] = seasonManagerHTML(data);
       if(valEl) valEl.textContent = label;
@@ -14248,7 +14248,7 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
     window._pmHeatmapAll = heatmap;
     // 두 섹션을 실제로 렌더링할지 미리 계산해둔다.
     var hasShotmapSection = pos!=='GK' && shotmap && shotmap.length;
-    var hasHeatmapSection = pos!=='GK' && heatmap && heatmap.length;
+    var hasHeatmapSection = heatmap && heatmap.length && (pos!=='GK' || heatmap.some(function(p){return p.matches;}));
     var initComp = compKeys.length ? compKeys[0] : null;
     var initShots = initComp ? shotmap.filter(function(s){return s.comp===initComp;}) : shotmap;
     var initHeats = initComp ? heatmap.filter(function(hp){return hp.comp===initComp;}) : heatmap;
@@ -14325,7 +14325,7 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
       // 안 따라옴) .pm-comp-card를 없앤 뒤로 아무도 닫는 선을 안 그어주고
       // 있었다 — 여기서 스스로 닫는다.
       h += '<div class="pm-comp-subsection" id="heatmapSection" style="border-bottom:1px solid var(--overlay-30);'+(initHeats.length?'':'display:none;')+'">';
-      h += '<div class="pm-comp-subtitle">터치 히트맵</div>';
+      h += '<div class="pm-comp-subtitle" id="heatmapTitle">'+heatmapTitle(initHeats)+'</div>';
       h += '<canvas id="heatmap_canvas" width="320" height="207" style="width:100%;height:auto;display:block;border-radius:8px;"></canvas>';
       h += '</div>';
     }
@@ -14963,6 +14963,9 @@ function drawPitchLinesOnCanvas(ctx, W, H){
   return r;
 }
 
+function heatmapTitle(points){
+  return points[0] && points[0].matches ? '활동 히트맵 · '+points[0].matches+'경기' : '터치 히트맵';
+}
 function drawHeatmapCanvas(canvasId, points){
   var canvas=document.getElementById(canvasId);
   if(!canvas) return;
@@ -14981,13 +14984,15 @@ function drawHeatmapCanvas(canvasId, points){
   // 금방 255로 포화돼(=화면 전체가 붉게) 밀도 차이가 안 보이게 된다.
   // 점 개수에 반비례해 점당 알파를 낮춰 포화를 방지한다.
   var perPointAlpha=Math.max(0.02, Math.min(0.12, 60/Math.max(1,points.length)));
+  var maxCount=points.reduce(function(max,p){return Math.max(max,p.count||0);},0);
   points.forEach(function(p){
     // 라인을 안으로 들였으니 점도 같은 사각형에 매핑한다 — 캔버스 전체 기준으로 두면
     // 터치가 터치라인 밖으로 새어 나간다.
     var x=rect.x+Math.min(PITCH_LEN,Math.max(0,p.x||0))/PITCH_LEN*rect.w;
     var y=rect.y+Math.min(PITCH_WID,Math.max(0,p.y||0))/PITCH_WID*rect.h;
     var grad=hctx.createRadialGradient(x,y,0,x,y,radius);
-    grad.addColorStop(0,'rgba(255,255,255,'+perPointAlpha+')');
+    var alpha=maxCount ? 0.7*(p.count||0)/maxCount : perPointAlpha;
+    grad.addColorStop(0,'rgba(255,255,255,'+alpha+')');
     grad.addColorStop(1,'rgba(255,255,255,0)');
     hctx.fillStyle=grad;
     hctx.beginPath();hctx.arc(x,y,radius,0,Math.PI*2);hctx.fill();
@@ -15177,6 +15182,8 @@ function switchPMComp(btn){
   if(detailPanel) detailPanel.innerHTML=shotDetailHTML(shots[defaultIdx]||null);
   var heatmapSection=document.getElementById('heatmapSection');
   if(heatmapSection) heatmapSection.style.display = heats.length ? '' : 'none';
+  var heatTitle=document.getElementById('heatmapTitle');
+  if(heatTitle) heatTitle.textContent=heatmapTitle(heats);
   var canvas=document.getElementById('heatmap_canvas');
   if(canvas){
     if(heats.length){

@@ -208,7 +208,7 @@ async function runCron(cron, env, ctx){
   if(!job) return console.error('알 수 없는 크론', cron);
   patchSelfFetch(env, CRON_HOST);
   process.env.VERCEL_PROJECT_PRODUCTION_URL ||= CRON_HOST;
-  if(job.snapshot) return withUsage('cron:snapshot', () => runSnapshots(env.DATA, callHandler, ctx));
+  if(job.snapshot) return withUsage('cron:snapshot', () => runSnapshots(env.DATA, callHandler, ctx, env.ASSETS));
   let query = job.query;
   if(job.plan){
     const plan = await previewPlan(env.DATA);   // R2만 읽는다(KV 0)

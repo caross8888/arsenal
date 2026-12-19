@@ -57,15 +57,17 @@ async function callFootball(query){
 // 맞대결 — PitchAPI 경기 상대전적(/matches/{id}/h2h: 통산 홈팀 승·무·원정팀 승 + 최근 경기). 예측 계산엔 안 쓰는
 // 값이라 크론에서만 가져와 해설 재료로 붙인다. 실패하거나 PitchAPI 경기가 아니면(ESPN 컵 경기) 맞대결 없이 만든다.
 // summary는 Fotmob 시절과 같은 [홈팀 승, 무, 원정팀 승] 모양.
-async function fetchH2H(matchId){
+async function fetchH2H(matchId, homeId, awayId, kickoff){
   if(!/^m_\w+$/.test(String(matchId))) return null;
   try {
-    let h = await paGet(`/matches/${matchId}/h2h`, {ms: 8000});
-    // 예정 경기는 PitchAPI가 비워 준다 — 리그 목록(이번·직전 시즌)으로 만든다
-    if((!h || !h.total_matches) && h && h.home_team) h = await h2hFromLists(h.home_team.id, h.away_team.id);
+    let h = await paGet(`/matches/${matchId}/h2h`, {ms: 8000}).catch(() => null);
+    // 예정 경기 응답이 비면 이전 종료 경기의 맞대결을 우선 보강한다.
+    if(!h?.total_matches) h = await h2hFromLists(homeId, awayId, kickoff, {archive:true});
     if(!h || !h.total_matches) return null;
     const matches = (h.recent_matches || [])
-      .filter(m => m.finished && m.score_home != null && m.score_away != null)
+      .filter(m => m.finished && m.score_home != null && m.score_away != null &&
+        Date.parse(m.time_utc) < (Date.parse(kickoff) || Date.now()))
+      .sort((a,b) => Date.parse(b.time_utc) - Date.parse(a.time_utc))
       .slice(0, 3)
       .map(m => ({
         year: new Date(m.time_utc).getUTCFullYear(),
@@ -165,7 +167,7 @@ export default async function handler(req, res){
         if(!got){ report.matches.push({id: m.id, key, skip: '이미 생성 중'}); continue; }
       }
 
-      p.h2h = await fetchH2H(m.id);
+      p.h2h = await fetchH2H(m.id, String(home), String(away), m.utcDate);
       const {text, reason, model} = await generatePreview(p);
       if(!text){
         report.failed++;

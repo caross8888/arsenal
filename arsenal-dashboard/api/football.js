@@ -1,4 +1,6 @@
-import {RECORD_KEY, careerRows, clubChanges, managerSeasons} from './_records.js';
+import {HEAT_KEY, playerHeatmap} from './_heatmaps.js';
+import {ARTETA_KEY, artetaStats} from './_arteta.js';
+import {RECORD_KEY, careerRows, clubChanges} from './_records.js';
 // api/football.js — Vercel Serverless Function
 import { applyGlossary } from './_glossary.js';
 import { predictXI, isCupMatch } from './_lineup.js';
@@ -2086,8 +2088,8 @@ export default async function handler(req, res) {
       };
     } else if(type === 'playerDetail'){
       // 선수 상세모달(기록 탭) — 크론이 쌓은 시즌 합계(pa:agg: PL 전 선수 + 아스날 유럽대항전)와 아스날 슈팅
-      // (pa:shots)로 만든다. 공격 레이더는 PL 기록으로 계산한다. PitchAPI에는 히트맵·
-      // 계약·시장가치가 없다. 경력은 이번·직전 시즌의 확인된 출전 기록으로 구성한다.
+      // (pa:shots)로 만든다. 공격 레이더는 PL 기록으로 계산한다. 활동 히트맵은 경기별 구역 합계를 읽는다.
+      // PitchAPI에는 계약·시장가치가 없다. 경력은 이번·직전 시즌의 확인된 출전 기록으로 구성한다.
       // 옛 Fotmob 숫자 id(아카데미 정적 스냅샷 등)는 KV에 남은 마지막 값으로만 답한다.
       const playerId = String(req.query.id || '');
       if(!playerId) throw new Error('id 파라미터 필요');
@@ -2105,19 +2107,20 @@ export default async function handler(req, res) {
       }
       const seasonName_ = wantPrevSeason ? requestedSeasonName : curName;
       if(wantPrevSeason && seasonName_ !== prevName) return res.status(404).json({error: '시즌 없음'});
-      const books = await recordBooks();
+      const [books, heat] = await Promise.all([recordBooks(), paKV(HEAT_KEY(seasonName_))]);
+      const heatmap = playerHeatmap(heat, playerId);
       const career = careerRows(books, playerId);
       const seasonBooks = books.filter(([,book]) => book?.players?.[playerId]);
       const hasNewSeason = cached => cached.season !== curName ||
         seasonBooks.some(([season]) => !cached.seasons?.some(s => s.name === season));
       if(wantPrevSeason){
         const cached = await kvGetPlayerSeason(playerId, seasonName_);
-        if(cached && cached.schemaV === PLAYER_SEASON_SCHEMA) return res.json({...cached, career});
+        if(cached && cached.schemaV === PLAYER_SEASON_SCHEMA) return res.json({...cached, career, heatmap});
       }
       if(!wantPrevSeason && !nocache){
         const cachedLive = await kvGetJSON('player:' + playerId);
         if(cachedLive && cachedLive.competitions && cachedLive.schemaV === PLAYER_SEASON_SCHEMA && cachedLive.src === 'pa' && !hasNewSeason(cachedLive)){
-          return res.json(Object.assign({}, cachedLive, {career, changedOther: false, changedTraits: false, fromCache: true}));
+          return res.json(Object.assign({}, cachedLive, {career, heatmap, changedOther: false, changedTraits: false, fromCache: true}));
         }
       }
       const [aggCur, aggPrev, shotsAll, prof, ucl] = await Promise.all([
@@ -2205,7 +2208,7 @@ export default async function handler(req, res) {
         id: playerId, src: 'pa', profile,
         season: seasonName_, seasons,
         preferredFoot: '', contractEnd: null,
-        competitions, shotmap, heatmap: [], traits: attackingRadar(agg, playerId), youthCareer: [], career,
+        competitions, shotmap, heatmap, traits: attackingRadar(agg, playerId), youthCareer: [], career,
       };
       if(!Object.keys(competitions).length && !prof) throw new Error('선수 기록 없음');
       if(!wantPrevSeason){
@@ -2326,18 +2329,8 @@ export default async function handler(req, res) {
       const coachId = String(req.query.id || '');
       if(!coachId) throw new Error('id 파라미터 필요');
       if(coachId === '24011'){
-        // 옛 통산 기록은 대회별 검증이 불가능하므로 아르테타 전적에는 사용하지 않는다.
-        const seasons = managerSeasons(await recordBooks(), coachId, PA);
-        const sum = k => seasons.reduce((total, row) => total + row[k], 0);
-        result = {scope:'official', seasons};
-        if(seasons.length){
-          const matches = sum('matches'), wins = sum('wins'), draws = sum('draws');
-          Object.assign(result, {matches, wins, draws, losses:sum('losses'),
-            pointsPerGame:(3*wins + draws) / matches});
-        } else {
-          res.setHeader('Cache-Control','no-store');
-          return res.json(result);
-        }
+        // 선수 기록의 부분 합계와 분리해 FA컵·리그컵·커뮤니티 실드까지 포함한다.
+        result = artetaStats((await kvGetJSON(ARTETA_KEY)) || {});
       } else {
         result = await kvGetJSON('mgrStats:last:' + coachId);
         if(!result) throw new Error('감독 기록 없음');

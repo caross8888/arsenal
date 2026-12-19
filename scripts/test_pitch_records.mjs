@@ -1,3 +1,4 @@
+import {HEAT_KEY, emptyHeatmaps, addMatchHeatmaps, playerHeatmap} from '../arsenal-dashboard/api/_heatmaps.js';
 // 외부 요청 없이 기존 경기 요약 재집계 → API → 화면의 연결을 검증한다.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -6,7 +7,7 @@ import {emptyRecords, recordMatch, RECORD_KEY, careerRows, clubChanges, managerS
 
 process.env.KV_REST_API_URL='https://test.invalid';
 process.env.KV_REST_API_TOKEN='test';
-const {PA, MS_KEY, AGG_KEY, META_KEY, currentSeason, seasonName, seasonStartYear, h2hFromLists, syncSeason, roleOfSlot, emptyAgg, foldMatch} =
+const {PA, MS_KEY, AGG_KEY, META_KEY, currentSeason, seasonName, seasonStartYear, syncArteta, h2hFromLists, syncSeason, roleOfSlot, emptyAgg, foldMatch} =
   await import('../arsenal-dashboard/api/_pitch.js');
 const {default:football}=await import('../arsenal-dashboard/api/football.js');
 const season=currentSeason(), prev=seasonName(seasonStartYear()-1);
@@ -31,10 +32,34 @@ recordMatch(before,{...fixture(1,true,0,{...player,t:b}),lu:{}},PA,roleOfSlot);
 db.set(RECORD_KEY(prev),before);
 for(const lg of [PA.PL,PA.UEL,PA.UCL]) db.set('pa:list:v1:'+lg+':'+season,{at:Date.now(),matches:lg===PA.PL?
   rows.map(m=>({id:m.id,h:{id:m.h,n:m.hn},a:{id:m.a,n:m.an},t:m.at,st:'F',sh:m.sh,sa:m.sa})):[]});
-let calls=0;
+const heatResponse = {
+  grid:{length:16,width:12,frame:'acting_ltr'},
+  players:[
+    {player:{id:'p_1'},team:{id:a},cells:[[0,0,2],[15,11,6],[16,0,10]]},
+    {player:{id:'p_opponent'},team:{id:b},cells:[[0,0,5]]},
+  ],
+};
+const testHeat = emptyHeatmaps();
+assert.equal(addMatchHeatmaps(testHeat,'m_bad','PL',{...heatResponse,grid:{...heatResponse.grid,frame:'home_ltr'}},a),false);
+assert.equal(addMatchHeatmaps(testHeat,'m_test','PL',heatResponse,a),true);
+assert.equal(addMatchHeatmaps(testHeat,'m_test','PL',heatResponse,a),true);
+assert.deepEqual(playerHeatmap(testHeat,'p_1').map(p=>p.count),[2,6]);
+assert.deepEqual(playerHeatmap(testHeat,'p_opponent'),[]);
+let heatCalls=0;
+let calls=0, archivedCalls=0;
+let archivedResponse;
+
 globalThis.fetch=async(url,opts)=>{
   if(url.endsWith('/data/players.json')) return Response.json({players:[{name:'Test Player',squadLevel:'academy'}]});
   if(url.startsWith('https://test.invalid/mget/')) return Response.json({result:[]});
+  if(url.endsWith('/matches/m_2/h2h') && archivedResponse){
+    archivedCalls++;
+    return Response.json({data:archivedResponse});
+  }
+  if(url.endsWith('/heatmaps?frame=acting_ltr')){
+    heatCalls++;
+    return Response.json({data:heatResponse});
+  }
   if(url.endsWith('/players/p_1')) return Response.json({data:{name:'Test Player'}});
   if(!url.startsWith('https://test.invalid')){ calls++; throw new Error('외부 요청 '+url); }
   const cmd=JSON.parse(opts.body);
@@ -47,6 +72,9 @@ globalThis.fetch=async(url,opts)=>{
 };
 assert.equal((await syncSeason()).records,3);
 assert.equal((await syncSeason()).records,0);
+assert.equal(heatCalls,3);
+assert.equal(Object.keys(db.get(HEAT_KEY(season)).done).length,3);
+assert.deepEqual(playerHeatmap(db.get(HEAT_KEY(season)),'p_1').map(p=>[p.count,p.matches]),[[6,3],[18,3]]);
 const book=db.get(RECORD_KEY(season)), books=[[season,book],[prev,before]];
 assert.equal(recordMatch(book,rows[0],PA,roleOfSlot),false);
 assert.equal(book.players.p_2,undefined);
@@ -60,7 +88,7 @@ assert.equal(clubChanges(book,before,a)[0].from,'Other');
 assert.equal(clubChanges(before,book,a)[0].to,'Other');
 const call=async(type,id)=>{
   let result;
-  await football({query:{type,id},headers:{host:'test.invalid'}},{setHeader(){},status(){return this;},json(d){result=d;}});
+  await football({query:{type,id,...(type==='managerStats'?{nocache:'1'}:{})},headers:{host:'test.invalid'}},{setHeader(){},status(){return this;},json(d){result=d;}});
   assert.ok(result && !result.error,result?.error||type);
   return result;
 };
@@ -73,15 +101,27 @@ mixed.managers.push({coach:'Arteta',diff:1},{coach:'Mikel Arteta',lg:'FR',diff:-
 assert.deepEqual(managerSeasons([[season,mixed]],'24011',PA),[{season,matches:3,wins:3,draws:0,losses:0}]);
 db.set('mgrStats:last:24011',{matches:999,wins:999});
 const manager=await call('managerStats','24011');
-assert.equal(manager.seasons[0].wins,1);
-assert.equal(manager.matches,3);
-assert.equal(manager.pointsPerGame,4/3);
+assert.equal(manager.seasons[0].matches,24);
+assert.equal(manager.matches,377);
+assert.equal(manager.wins+manager.draws+manager.losses,377);
 assert.equal(manager.scope,'official');
+const assets={fetch:async()=>Response.json([{id:'mgr_arteta',to_year:null}])};
+const match={id:'m_next',utcDate:'2026-12-20T16:30:00Z',competition:{short:'PL'},status:'FINISHED',
+  homeTeam:{id:a},awayTeam:{id:b},score:{fullTime:{home:2,away:0}}};
+await syncArteta([match,match,{...match,id:'old',utcDate:'2026-12-13T14:00:00Z'},
+  {...match,id:'future',status:'SCHEDULED'}, ...['FR','event','preseason'].map(short=>({...match,competition:{short}}))],assets);
+await syncArteta([match],assets);
+const after=await call('managerStats','24011');
+assert.equal(after.matches,378);
+assert.equal(after.wins,manager.wins+1);
+await syncArteta(['CS','FAC','EFL'].map(short=>({...match,id:short,competition:{short}})),assets);
+assert.equal((await call('managerStats','24011')).matches,381);
 const squad=await call('squad');
 assert.equal(squad.clubChanges.length,1);
 assert.equal(squad.squad.find(p=>p.id==='p_1').academyListed,true);
 assert.deepEqual((await call('playerDetail','p_1')).career,career);
 assert.deepEqual((await call('playerDetail','p_1')).career,career);
+assert.deepEqual((await call('playerDetail','p_1')).heatmap.map(p=>p.count),[6,18]);
 // 직전 시즌에서 팀 방향이 바뀐 경기와 점수가 누락된 경기를 분리한다.
 const oldGames=[
   {id:'m_old',t:'2024-10-03',h:{id:b},a:{id:a},sh:0,sa:2,st:'F'},
@@ -94,6 +134,19 @@ assert.equal(h2h.total_matches,3);
 assert.equal(h2h.home_wins,2);
 assert.equal(h2h.draws,1);
 assert.equal(h2h.away_wins,0);
+const older = {time_utc:'2019-10-01T15:00:00Z', home:{id:b}, away:{id:a},
+  score_home:0, score_away:2, finished:true};
+archivedResponse = {recent_matches:[
+  older, {...older}, {...older, time_utc:rows[2].at, home:{id:a}, away:{id:b}},
+  {...older,time_utc:'2030-01-01'}, {...older,home:{id:'another_team'}},
+  {...older,time_utc:'2021-01-01',finished:false}, {...older,time_utc:'2022-01-01',score_away:null},
+]};
+const archive = await h2hFromLists(a,b,'2025-09-03T15:00:00Z',{archive:true});
+assert.equal(archive.total_matches,4);
+assert.equal(archive.home_wins,3);
+assert.equal(archive.recent_matches.at(-1).time_utc,older.time_utc);
+await h2hFromLists(a,b,'2025-09-03T15:00:00Z',{archive:true});
+assert.equal(archivedCalls,1);
 assert.equal(calls,0);
 const html=readFileSync('arsenal-dashboard/public/index.html','utf8');
 const ui=vm.createContext({isArsenalTeam:t=>t.id===a,modalTeamName:t=>t.name});
@@ -105,7 +158,7 @@ for(const name of ['gmEsc','pitchCareerHTML','pmSeasonClubMerged','seasonManager
 assert.match(ui.pitchCareerHTML(career),/수비형 미드필더/);
 assert.match(ui.pitchCareerHTML(career),/2회 · 100%/);
 assert.equal(ui.pmSeasonClubMerged({career},prev).name,'Other');
-assert.match(ui.seasonManagerHTML(manager),/1승 1무 1패/);
+assert.match(ui.seasonManagerHTML(manager),/15승 7무 2패/);
 assert.match(ui.squadRecordsHTML(squad.squad,squad.clubChanges),/Other → Arsenal/);
 assert.doesNotMatch(ui.pitchCareerHTML([{...career[0],team:'<test>'}]),/<test>/);
 const cardStart=html.indexOf('function renderH2HCard(');
