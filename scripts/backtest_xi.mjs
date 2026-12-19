@@ -1,29 +1,11 @@
-// scripts/backtest_xi.mjs — 예상 선발 XI 백테스트 (로컬 수동 실행)
-//
-//   node scripts/backtest_xi.mjs                          # 아스날
-//   node scripts/backtest_xi.mjs --teams 9825,8463,10260  # 여러 팀(Fotmob 팀 id)
-//   node scripts/backtest_xi.mjs --params halfLifeMatches=4,cupWeight=0.3
-//
-// 지난 경기마다 "그 경기 이전 기록만" 써서 XI를 예측하고 실제 선발과 비교한다.
-// 결장자는 그 경기의 Fotmob unavailable 명단을 쓴다(운영도 경기 전에 같은 명단을 본다).
-// 예측 코드는 운영과 같은 arsenal-dashboard/api/_lineup.js — 여기서 좋아진 값이 운영에서
-// 그대로 재현돼야 의미가 있다. 비교용으로 예전 방식(최근 3경기 복사 + 결장 자리만 교체)도 같이 돌린다.
-//
-// 지표:
-//  - 선발 일치: 예측 11명 중 실제 선발에 든 인원(평균, /11)
-//  - 자리 일치: 그중 실제로 선 자리와 예측 자리가 가까운(거리 < 0.15) 인원
-//
-// 한계(결과 해석할 때 감안할 것):
-//  - Fotmob 팀 일정 응답엔 이번 시즌만 있어서 시즌 초엔 표본이 작다. 여러 팀을 같이 돌릴 것.
-//  - 선수 프로필 포지션(겸업 판단)은 "지금" 받은 값이라 과거 시점 기준으로는 미래 정보가
-//    살짝 섞인다. 영향은 겸업 선수 배치에 한정된다.
-//  - 응답은 OS 임시 폴더에 캐시한다(arsenal-xi-cache). 새 경기를 반영하려면 그 폴더를 지울 것.
-
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { PARAMS, predictXI, posInfoFromPlayerData, isCupMatch } from '../arsenal-dashboard/api/_lineup.js';
-import { fotmobFetch } from './_fotmob.mjs';
+// Pitch 경기 요약으로 선발 XI를 검증한다. KV는 읽기만 하고 원본 API를 호출하지 않는다.
+// node scripts/backtest_xi.mjs --teams t_1gkhxH
+// node scripts/backtest_xi.mjs --file summaries.json  (pa:ms 값 배열)
+// 직전 경기들에서만 역할을 추론한다. 과거 부상자·국내 컵대회는 요약에 없어 제외한다.
+import fs from 'node:fs';
+import {PARAMS, predictXI, isCupMatch} from '../arsenal-dashboard/api/_lineup.js';
+import {PA, PA_COMP, AGG_KEY, MS_KEY, kvGet, kvMGet, currentSeason} from '../arsenal-dashboard/api/_pitch.js';
+import {recFromSummary, posInfoFromRecs, PREDXI_MAX_MATCHES} from '../arsenal-dashboard/api/football.js';
 
 const args = process.argv.slice(2);
 const argVal = name => {
@@ -40,58 +22,34 @@ if(paramArg){
   }
   console.log('계수 덮어쓰기:', paramArg);
 }
-const TEAMS = (argVal('teams') || '9825').split(',').map(s => s.trim()).filter(Boolean);
+const TEAMS = (argVal('teams') || PA.ARSENAL).split(',').map(s => s.trim()).filter(Boolean);
 const MIN_HISTORY = 3;
 
-const CACHE_DIR = path.join(os.tmpdir(), 'arsenal-xi-cache');
-const HEADERS = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.fotmob.com/'};
-async function cachedJSON(name, url){
-  fs.mkdirSync(CACHE_DIR, {recursive: true});
-  const file = path.join(CACHE_DIR, name + '.json');
-  if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
-  const r = await fotmobFetch(url, {headers: HEADERS});
-  if(!r.ok) throw new Error(`Fotmob ${r.status} ${url}`);
-  const j = await r.json();
-  fs.writeFileSync(file, JSON.stringify(j));
-  return j;
+if(!TEAMS.length || TEAMS.some(id => !/^t_\w+$/.test(id))) throw new Error('Pitch 팀 ID(t_…)가 필요합니다.');
+async function loadSummaries(){
+  if(argVal('file')) return JSON.parse(fs.readFileSync(argVal('file'), 'utf8'));
+  const agg = await kvGet(AGG_KEY(argVal('season') || currentSeason()));
+  if(!agg?.done) throw new Error('시즌 합계를 읽을 수 없습니다. KV 환경변수 또는 --file을 확인하세요.');
+  const keys = Object.keys(agg.done).map(MS_KEY);
+  const rows = [];
+  for(let i = 0; i < keys.length; i += 25) rows.push(...await kvMGet(keys.slice(i, i + 25)));
+  if(rows.some(r => !r)) console.warn('누락된 경기 요약', rows.filter(r => !r).length);
+  return rows.filter(Boolean);
 }
-
-// football.js의 predxiMatchRecord와 같은 모양으로 만든다.
-async function teamHistory(teamId){
-  const td = await cachedJSON(`team_${teamId}`, `https://www.fotmob.com/api/data/teams?id=${teamId}`);
-  const name = (td.details || {}).name || teamId;
-  const all = ((td.fixtures || {}).allFixtures || {}).fixtures || [];
-  const done = all.filter(f => {
-    const st = f.status || {}, tour = f.tournament || {};
-    return st.finished && !st.cancelled && tour.leagueId !== 489 && !/friendl/i.test(tour.name || '');
-  });
+const summaries = await loadSummaries();
+function teamHistory(teamId){
   const recs = [];
-  for(const f of done){
-    const md = await cachedJSON(`md_${f.id}`, `https://www.fotmob.com/api/data/matchDetails?matchId=${f.id}`).catch(() => null);
-    if(!md) continue;
-    const L = (md.content || {}).lineup || {};
-    const t = (L.homeTeam && String(L.homeTeam.id) === String(teamId)) ? L.homeTeam : L.awayTeam;
-    const mp = p => ({id: String(p.id), name: p.name || '', num: p.shirtNumber ?? null, usual: p.usualPlayingPositionId ?? null});
-    const starters = ((t && t.starters) || []).filter(p => p.horizontalLayout)
-      .map(p => ({...mp(p), layout: {x: p.horizontalLayout.x, y: p.horizontalLayout.y}}));
-    if(starters.length < 10) continue;
-    recs.push({
-      id: String(f.id), at: (f.status || {}).utcTime, leagueId: (f.tournament || {}).leagueId,
-      tournament: (f.tournament || {}).name || '', opponent: ((f.opponent || {}).name) || '',
-      formation: t.formation || null, starters,
-      bench: (t.subs || []).map(mp), out: (t.unavailable || []).map(p => String(p.id)),
-    });
+  let name = teamId;
+  for(const ms of summaries){
+    if(ms.h !== teamId && ms.a !== teamId) continue;
+    const fx = {id: ms.id, at: ms.at, leagueId: ms.lg, tournament: PA_COMP[ms.lg]?.name};
+    const rec = recFromSummary(fx, ms, teamId);
+    if(!rec || rec.starters.length !== 11) continue;
+    name = ms.h === teamId ? ms.hn : ms.an;
+    rec.opponent = ms.h === teamId ? ms.an : ms.hn;
+    recs.push(rec);
   }
-  return {name, recs};
-}
-
-async function posInfoFor(ids){
-  const out = {};
-  for(const id of ids){
-    const pd = await cachedJSON(`pd_${id}`, `https://www.fotmob.com/api/data/playerData?id=${id}`).catch(() => null);
-    out[id] = pd ? posInfoFromPlayerData(pd) : [];
-  }
-  return out;
+  return {name, recs: recs.sort((a,b) => Date.parse(a.at) - Date.parse(b.at))};
 }
 
 // ── 예전 방식(비교 기준) — 운영에서 내린 코드를 그대로 옮겨 둔 것 ──
@@ -137,12 +95,12 @@ function grade(pred, actual){
 const blank = () => ({legacy: {n: 0, xi: 0, spot: 0}, now: {n: 0, xi: 0, spot: 0}});
 const total = blank(), cupTotal = blank();
 for(const teamId of TEAMS){
-  const {name, recs} = await teamHistory(teamId);
-  const ids = [...new Set(recs.flatMap(r => [...r.starters, ...r.bench].map(p => p.id)))];
-  const posInfo = await posInfoFor(ids);
+  const {name, recs} = teamHistory(teamId);
+  if(recs.length <= MIN_HISTORY) console.warn(teamId, '검증용 경기 부족');
   console.log(`\n== ${name} (${recs.length}경기) ==`);
   for(let k = MIN_HISTORY; k < recs.length; k++){
-    const hist = recs.slice(0, k), actual = recs[k];
+    const hist = recs.slice(Math.max(0, k - PREDXI_MAX_MATCHES), k), actual = recs[k];
+    const posInfo = posInfoFromRecs(hist);
     // 컵 경기는 운영과 같이 컵대회 모드로 예측한다(로테이션 반영).
     const cup = isCupMatch(actual);
     const a = legacyPredict(hist, actual.out), b = predictXI(hist, actual.out, posInfo, {cup});
@@ -165,3 +123,5 @@ if(cupTotal.now.n){
   console.log(`  예전 방식: 선발 일치 ${avg(cupTotal.legacy, 'xi')}/11, 자리 일치 ${avg(cupTotal.legacy, 'spot')}`);
   console.log(`  새 방식:   선발 일치 ${avg(cupTotal.now, 'xi')}/11, 자리 일치 ${avg(cupTotal.now, 'spot')}`);
 }
+
+if(!total.now.n) process.exitCode = 1;

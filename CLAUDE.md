@@ -42,10 +42,12 @@ The only automated test is for the Korean translation dictionary (no dependencie
 node scripts/test_translation.mjs
 ```
 
-예상 선발 XI(`api/_lineup.js`)를 고친 뒤에는 지난 경기들로 예전 방식과 비교하는 백테스트를 돌린다(Fotmob 호출, 응답은 OS 임시 폴더에 캐시). **2026-12부터 Fotmob이 Turnstile로 막혀서 캐시에 남은 응답으로만 돌아간다** — 운영은 PitchAPI로 옮겼고 이 스크립트는 아직 옮기지 않았다:
+예상 선발 XI(`api/_lineup.js`)를 고친 뒤에는 PitchAPI 경기 요약으로 이전 방식과 비교한다. KV에서는 이번 시즌 합계와 경기 요약만 읽는다. 과거 부상 및 국내 컵대회는 표본에 포함되지 않는다.
 
 ```bash
-node scripts/backtest_xi.mjs --teams 9825,8456,10260   # Fotmob 팀 id 목록, 기본은 아스날만
+node scripts/backtest_xi.mjs --teams t_1gkhxH
+node scripts/backtest_xi.mjs --file summaries.json  # pa:ms 값의 JSON 배열로 오프라인 실행
+node scripts/test_pitch_live.mjs  # 외부 API 없는 모의 검증
 ```
 
 To refresh the scraped squad data (`public/data/players.json`), run `fotmob_auto_push.bat` (Windows) — it does `git pull`, runs `scripts/scrape_fotmob_local.py` (requires `requests`, and a GitHub token pasted into the script's `GITHUB_TOKEN` constant), then commits and pushes the regenerated file. Player photos aren't downloaded/stored locally — `players.json` just stores a live Fotmob CDN URL (`images.fotmob.com/image_resources/playerimages/{id}.png`) per player, hotlinked directly by the frontend. This is a manual, locally-triggered job, not CI.
@@ -106,7 +108,7 @@ Key recurring patterns to know before editing:
 - `renderPitch(...)` draws the SVG formation pitch used both in the finished-match modal and the live-match lineup tab.
 - `getPosBadge(pos)` normalizes ESPN's inconsistent position strings (formation-slot codes like `CD-L`/`AM`/`LM`, or bare `G`/`D`/`M`/`F`) into `GK`/`DF`/`MF`/`FW` badges. If a new raw position format shows up unnormalized, extend this function rather than special-casing it elsewhere.
 - The "최근 결과" (recent results) browser is season/month-based, not a flat list: `resultsSeasonForYM(year, month)` converts a calendar year+month into the season-start-year ESPN/`api/football.js` actually fetch by (season = Aug–Jul, so month < 8 belongs to the previous year's season). The cache (`_resultsCache`, keyed by season number) must be seeded from the backend's own `seasonsFetched` field, not re-derived from match dates client-side — pre-season friendlies in July are tagged by ESPN as belonging to the *upcoming* season, so a date-based re-guess mis-buckets them and silently poisons the cache for that season.
-- **라이브 폴링은 브라우저가 ESPN을 직접 부른다**(사용자 지정 2026-10 — 보는 사람마다 30초마다 서버를 부르면 Cloudflare 요청이 사람 수만큼 쌓여 하루 10만 건 한도를 넘길 수 있다). 점수 카드의 시계·스코어·최근 코멘트(`pollLiveOnce` → `espnLiveOf`)와 킥오프 감지(`checkKickoffTransition`)는 `site.api.espn.com` scoreboard(동부시간 날짜, ESPN 아스날 팀 id 359로 경기 찾기)·summary를 브라우저에서 받고, 3분에 한 번·ESPN 실패·경기 종료 때만 서버 일정(`fixtures&nocache=1`, 가장자리 캐시 20초)을 받는다. 펼친 라이브 상세·PC 패널·경기 모달·코멘트 탭도 진행 중 경기면 브라우저가 ESPN summary를 받아 `public/live/espn-match.js`의 `espnToMatch`(서버 `api/match.js`의 ESPN 예비 경로와 같은 파일)로 화면 모양을 만든다(`liveDetailFetch` → `espnDetailOf`). 라이브 중엔 평점·xG 같은 서버 전용 항목이 빠지고, 끝나면 서버 상세(PitchAPI `match`)다. ESPN 실패·카드와 ESPN의 홈/원정 불일치(중립 경기 등)면 서버(`match`, 진행 중 경기는 메모리·가장자리 캐시 20초)로 받는다. `espn-match.js`를 고치면 `ESPN_MATCH_JS`의 `?v=`를 올릴 것(`/live/*`는 브라우저 1일 캐시).
+- **라이브 점수**는 1분 크론이 경기 시간대에 20초 간격으로 PitchAPI `/matches/{id}/live`를 받아 R2 `live.json`에 올린다. 브라우저는 20초 단위로 CDN 주소를 공유한다. 파일이 없거나 45초 이상 지났거나 경기 ID가 다르면 ESPN을 사용한다. 컵대회와 문자 중계도 ESPN으로 받는다. 경기 전환 시 전체 일정으로 확인한다. 펼친 라이브 상세·PC 패널·경기 모달·코멘트 탭도 진행 중 경기면 브라우저가 ESPN summary를 받아 `public/live/espn-match.js`의 `espnToMatch`(서버 `api/match.js`의 ESPN 예비 경로와 같은 파일)로 화면 모양을 만든다(`liveDetailFetch` → `espnDetailOf`). 라이브 중엔 평점·xG 같은 서버 전용 항목이 빠지고, 끝나면 서버 상세(PitchAPI `match`)다. ESPN 실패·카드와 ESPN의 홈/원정 불일치(중립 경기 등)면 서버(`match`, 진행 중 경기는 메모리·가장자리 캐시 20초)로 받는다. `espn-match.js`를 고치면 `ESPN_MATCH_JS`의 `?v=`를 올릴 것(`/live/*`는 브라우저 1일 캐시).
 - `window.testLiveMatch(opts)` / `window.testLiveStop()` are console-invokable dev helpers that monkey-patch `apiFetch` to simulate an in-progress live match (mock scores/clock/events), for testing the live-polling UI without waiting for a real live match.
 
 ### Backend (`arsenal-dashboard/api/*.js`)
@@ -141,7 +143,7 @@ Fotmob이 2026-12부터 모든 데이터 요청에 Cloudflare Turnstile 토큰�
 - **리그 경기 목록**(`leagueList`): 메모리 → KV `pa:list:v1:{리그}:{시즌}`(바뀔 때만 씀) → 원본. 원본이 실패하면 KV 마지막 값. 목록엔 라운드가 없다.
 - **크론 동기화**(`syncSeason`, `cloudflare/snapshots.js`가 1분 크론에서 직접 부른다 — 공개 엔드포인트 아님, 상태는 R2 `pa-sync.json`): 끝나고 3시간 지난 PL 전 경기 + 아스날 유럽대항전의 `/players`·`/lineups`·`/events`(아스날 경기는 `/shots`도)를 받아 경기 요약 `pa:ms:v1:{id}`와 시즌 합계 `pa:agg:v1:{시즌}`(선수별 합계·팀별 최근 선발·라운드별 이주의 팀 후보·경기별 xG), 아스날 슈팅 `pa:shots:v1:{시즌}`, 라운드·심판·경기장 `pa:meta:v1:{시즌}`을 쌓는다. 한 번에 PitchAPI 8회(경기 2개 남짓), 남은 일이 있으면 1분, 없으면 10분마다. 처음엔 시즌 전체를 채우느라 약 1,000회(2시간쯤) 걸린다.
 - 득점 순위·이주의 팀(평점 4-3-3, Fotmob 자체 선정 아님)·선수 상세·팀 모달·예상 XI·1군 명단은 이 합계를 읽는다(원본 호출 0). `pa:agg`는 약 270KB라 `football.js`의 `paKV`가 1분 메모리에 둔다.
-- **PitchAPI에 없는 것**: 순위표(PL 결과로 직접 계산, 진출권 구간만 ESPN note), 잉글랜드 컵대회·친선(ESPN 팀 일정 — 지난 경기 `schedule`, 다가오는 경기 `schedule&fixture=true`), 경기별 결장자(FPL + `MANUAL_ABSENCES`), 팀 색, 선수 특성 레이더·히트맵·경력·계약·시장가치, 이적·루머(`type=transfers`는 빈 값 → 화면이 숨김), 감독 기록(`managerStats`는 KV `mgrStats:last:{id}`가 있을 때만), 예정 경기 상대전적(`/h2h`가 끝난 경기에만 값을 줘서 `h2hFromLists`로 이번·직전 시즌 목록에서 만든다).
+- **PitchAPI에 없는 것**: 순위표(PL 결과로 직접 계산, 진출권 구간만 ESPN note), 잉글랜드 컵대회·친선(ESPN 팀 일정 — 지난 경기 `schedule`, 다가오는 경기 `schedule&fixture=true`), 경기별 결장자(FPL + `MANUAL_ABSENCES`), 팀 색, 선수 특성 레이더(PL 공격 백분위는 같은 포지션에서 270분 이상 뛰고 슈팅을 기록한 10명 이상으로 직접 계산)·히트맵·경력·계약·시장가치, 이적·루머(`type=transfers`는 빈 값 → 화면이 숨김), 감독 기록(`managerStats`는 KV `mgrStats:last:{id}`가 있을 때만), 예정 경기 상대전적(`/h2h`가 끝난 경기에만 값을 줘서 `h2hFromLists`로 이번·직전 시즌 목록에서 만든다).
 - 라인업 좌표: `pitch_x`는 깊이(GK 0.1 → FW 0.87), `pitch_y`는 가로. 가로 피치(예상 XI)는 `{x: pitch_x, y: pitch_y}`, 세로 피치(경기 모달·이주의 팀)는 `{x: 1 - pitch_y, y: pitch_x}`. `position_id`는 선발이면 Fotmob과 같은 포메이션 슬롯 코드, 교체 명단이면 0~3.
 - 옛 Fotmob 숫자 id로 저장된 KV(`match:*`, `predxiRec:*`, `unavail:v6:*`, `results:v3:*`, `player:*`, `playerSeason:*`, `pk:*`)는 지우지 않았다. 옛 시즌 결과·경기 상세는 그 캐시로 답하고, 없으면 ESPN(날짜·팀 이름 메타)으로 간다.
 - `cloudflare/fotmob-sign.js`(x-mas 서명)는 `www/data.fotmob.com` 요청에만 걸리는데 이제 그런 요청이 없어 동작하지 않는다. `api/_whoami.js`(문제 은행 생성 스크립트 전용)와 `career.js`의 엠블럼 프록시(`images.fotmob.com` 이미지 CDN)는 Fotmob을 그대로 쓴다.

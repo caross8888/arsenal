@@ -3,7 +3,7 @@ import { applyGlossary } from './_glossary.js';
 import { predictXI, isCupMatch } from './_lineup.js';
 import { PARAMS, POS_LABEL, scoreProbs, blendRatio, decayedForm,
          homeEdgeFrom, restFactor, injuryFactors, lambdasFrom, predictAiKey } from './_predict.js';
-import { PA, PA_COMP, EURO_LEAGUES, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
+import { PA, PA_COMP, EURO_LEAGUES, liveScore, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
          META_KEY, AGG_KEY, MS_KEY, SHOTS_KEY, POS4, posGroupOf, arsenalRosterFromAgg, totwOf, roundsFor,
          syncSeason, metaOf, emptyAgg, roleOfSlot as roleFromSlot, kvSetMany } from './_pitch.js';
 const FPL_URL = 'https://fantasy.premierleague.com/api/bootstrap-static/';
@@ -82,7 +82,7 @@ const KV_TOKEN = process.env.KV_REST_API_TOKEN;
 // 다시 받아 같은 키에 덮어쓴다. playerSeason은 영구 저장이라 잘못 들어간 값이
 // 스스로는 안 고쳐지고, player:*(7일 TTL)도 응답에 필드가 추가되면(예: seasons)
 // 옛 스냅샷을 그대로 내보내는 동안 프론트가 그 필드 없이 그려야 해서 같이 건다.
-const PLAYER_SEASON_SCHEMA = 5;
+const PLAYER_SEASON_SCHEMA = 6;
 const KV_TTL_SEC = 7 * 24 * 60 * 60; // 일주일 지나면 자동 만료 — 안 쓰는 선수 데이터가 무한정 안 쌓이게
 
 async function kvSetPlayer(id, data){
@@ -340,40 +340,17 @@ function normalizeCupRound(raw){
   return null;
 }
 
-// 진행 중 경기의 시계·스코어 — /matches/{id}/live(별도 한도 분당 60회). 경기별 20초 메모리 캐시.
-const _liveMem = {};
-function clockText(c){
-  if(c == null) return null;
-  if(typeof c === 'string') return /'$/.test(c) ? c : (c.match(/\d+(\+\d+)?/) || [null])[0] ? c.match(/\d+(\+\d+)?/)[0] + "'" : null;
-  const min = c.minute ?? c.minutes ?? c.elapsed;
-  const add = c.added ?? c.added_time ?? c.injury_time ?? c.minute_added;
-  return min != null ? `${min}${add ? '+' + add : ''}'` : null;
-}
+// PL·유럽대항전만 Pitch 라이브 대상. ESPN 컵 일정은 그대로 둔다.
 async function refreshLiveFromPitch(matches){
   const now = Date.now();
-  const live = (matches || []).filter(m => m.leagueId && (m.status === 'IN_PLAY' || (m.status === 'SCHEDULED' && m.utcDate
-    && now >= Date.parse(m.utcDate) && now - Date.parse(m.utcDate) < 2 * 3600 * 1000)));
-  await Promise.all(live.map(async m => {
-    try {
-      let hit = _liveMem[m.id];
-      if(!hit || now - hit.ts > 20 * 1000){
-        hit = {d: await paGet(`/matches/${m.id}/live`, {ms: 5000}), ts: now};
-        _liveMem[m.id] = hit;
-      }
-      const d = hit.d || {};
-      if(d.status === 'not_started') return;
-      if(d.status === 'finished'){ m.status = 'FINISHED'; m.clock = null; }
-      else {
-        m.status = 'IN_PLAY';
-        const c = d.clock || {};
-        const period = String((c && c.period) || d.period || '');
-        m.clock = clockText(c);
-        m.isHT = /^HT$|half.?time/i.test(period) || /HT/.test(String(m.clock || ''));
-        m.period = /2H|second/i.test(period) ? 2 : 1;
-      }
-      if(typeof d.score_home === 'number' && typeof d.score_away === 'number')
-        m.score = {...(m.score || {}), fullTime: {home: d.score_home, away: d.score_away}};
-    } catch(_){ /* 실패하면 목록 값 그대로 */ }
+  await Promise.all(matches.map(async m => {
+    const age = now - Date.parse(m.utcDate);
+    if(!m.leagueId || !(m.status === 'IN_PLAY' || (m.status === 'SCHEDULED' && age >= 0 && age < 3 * 3600000))) return;
+    const r = await liveScore(m.id).catch(() => null);
+    if(!r || r.state === 'pre') return;
+    Object.assign(m, {status: r.state === 'post' ? 'FINISHED' : 'IN_PLAY',
+      clock: r.clock, isHT: r.isHT, period: r.period,
+      score: {...m.score, fullTime: {home: r.home, away: r.away}}});
   }));
   return matches;
 }
@@ -1241,7 +1218,7 @@ function ctxWithMatchUnavailable(ctx, outArr){
 //    원본을 안 부르고, 없으면 /lineups 한 번. 한 요청에 원본은 팀당 PREDXI_FETCH_CAP번까지(실행당 30회 기준).
 //  - 겸업 포지션 — Fotmob 선수 프로필 대신, 이번 시즌 실제로 선 슬롯(포메이션 자리 코드)들의 역할 분포.
 const PREDXI_MIN_MATCHES = 3;
-const PREDXI_MAX_MATCHES = 20;
+export const PREDXI_MAX_MATCHES = 20;
 const PREDXI_FETCH_CAP = 6;
 
 function predxiSeasonStart(now = new Date()){
@@ -1286,7 +1263,7 @@ function recFromLineup(fx, side){
   return {id: fx.id, at: fx.at, leagueId: fx.leagueId, tournament: fx.tournament,
     formation: side.formation || null, starters, bench: (side.subs || []).map(mp), out: []};
 }
-function recFromSummary(fx, ms, teamId){
+export function recFromSummary(fx, ms, teamId){
   const side = Object.values(ms.lu || {}).find(s => s.team === teamId);
   if(!side) return null;
   const byId = Object.fromEntries((ms.ps || []).map(p => [p.id, p]));
@@ -1327,7 +1304,7 @@ async function predxiMatchRecords(fixtures, teamId){
 }
 
 // 이번 시즌 선발로 선 슬롯 → 역할 분포(겸업 판단용 posInfo)
-function posInfoFromRecs(recs){
+export function posInfoFromRecs(recs){
   const cnt = {};
   recs.forEach(r => r.starters.forEach(p => {
     const role = roleFromSlot(p.slot);
@@ -1461,6 +1438,23 @@ async function previewBundle(req, res){
   // 실패한 항목이 있는 응답은 가장자리 캐시에 넣지 않는다(3분 동안 모두가 빈 카드를 본다)
   res.setHeader('Cache-Control', failed.length ? 'no-store' : 'public, max-age=0, s-maxage=180, stale-while-revalidate=300');
   res.json(out);
+}
+
+// 시즌 PL 공격 지표를 같은 포지션 그룹 내 백분위로 비교한다. 표본이 작으면 표시하지 않는다.
+export function attackingRadar(agg, id){
+  const pos = agg.players?.[id]?.pos, me = agg.pl?.[id];
+  if(![1, 2, 3].includes(pos) || !me || me.min < 270 || !me.sh) return null;
+  const peers = Object.entries(agg.pl).filter(([pid, s]) =>
+    pid !== String(id) && agg.players?.[pid]?.pos === pos && s.min >= 270 && s.sh > 0).map(([, s]) => s);
+  if(peers.length < 9) return null;
+  const metrics = [['g', '득점'], ['xg', '기대 득점'], ['as', '도움'], ['xa', '기대 도움'], ['sh', '슈팅'], ['sot', '유효슛률']];
+  const items = metrics.map(([key, title]) => {
+    const metric = s => key === 'sot' ? s.sot / s.sh : s[key] * 90 / s.min;
+    const v = metric(me);
+    const below = peers.reduce((n, p) => n + (metric(p) < v ? 1 : metric(p) === v ? 0.5 : 0), 0);
+    return {key: 'pa_' + key, title, value: Math.round(100 * below / peers.length)};
+  });
+  return {title: 'PL ' + POS4[pos] + ' 공격 백분위 · 270분 이상 슈팅 기록 보유자 · 유효슛률 외 90분당', items};
 }
 
 export default async function handler(req, res) {
@@ -2088,7 +2082,7 @@ export default async function handler(req, res) {
       };
     } else if(type === 'playerDetail'){
       // 선수 상세모달(기록 탭) — 크론이 쌓은 시즌 합계(pa:agg: PL 전 선수 + 아스날 유럽대항전)와 아스날 슈팅
-      // (pa:shots)로 만든다. 원본 호출은 프로필(/players/{id}) 한 번뿐. PitchAPI엔 특성 레이더(traits)·히트맵·
+      // (pa:shots)로 만든다. 공격 레이더는 PL 기록으로 계산한다. PitchAPI에는 히트맵·
       // 경력·계약·시장가치가 없어 빈 값이고, 화면은 그 탭/칸을 숨긴다. 시즌은 PitchAPI가 읽는 이번·직전 시즌만.
       // 옛 Fotmob 숫자 id(아카데미 정적 스냅샷 등)는 KV에 남은 마지막 값으로만 답한다.
       const playerId = String(req.query.id || '');
@@ -2159,19 +2153,33 @@ export default async function handler(req, res) {
         const euCode = ucl.some(m => isOurs(m)) ? 'UCL' : 'UEL';
         competitions[euCode] = compOf(euLine, PA_COMP[euCode === 'UCL' ? PA.UCL : PA.UEL].name, false);
       }
-      const shotmap = ((shotsAll || {})[playerId] || []).map(s => ({
+      // 기존 슈팅 캐시에는 이미지가 없어 같은 시즌의 일정으로 보완한다.
+      const teamId = reg.t || null;
+      const pl = teamId ? await leagueList(PA.PL).catch(() => []) : [];
+      const shots = (shotsAll || {})[playerId] || [];
+      const crests = new Map();
+      function addCrests(list){
+        for(const m of list) for(const t of [m.h, m.a]) if(t.img) crests.set(t.id, t.img);
+      }
+      addCrests(pl);
+      addCrests(ucl);
+      const missing = s => (!s.hi && !crests.has(s.hid)) || (!s.ai && !crests.has(s.aid));
+      if(wantPrevSeason && shots.some(s => s.comp === 'PL' && missing(s)))
+        addCrests(await leagueList(PA.PL, seasonName_).catch(() => []));
+      if(shots.some(s => s.comp === 'UEL' && missing(s)))
+        addCrests(await leagueList(PA.UEL, seasonName_).catch(() => []));
+      const shotmap = shots.map(s => ({
         comp: s.comp, x: s.x, y: s.y, min: s.min, shotType: s.type, situation: s.sit,
         event: s.og ? 'ownGoal' : /goal/i.test(s.ev) ? 'goal' : s.blk ? 'blocked' : s.on ? 'onTarget' : 'miss',
         ...(s.blk ? {endX: s.bx, endY: s.by} : {endX: 105, endY: s.gy}),
         xg: s.xg, xgot: s.xgot,
-        match: {home: s.h, away: s.a, homeId: s.hid, awayId: s.aid, homeScore: s.hs, awayScore: s.as, date: s.d},
+        match: {home: s.h, away: s.a, homeId: s.hid, awayId: s.aid,
+          homeCrest: s.hi || crests.get(s.hid), awayCrest: s.ai || crests.get(s.aid), homeScore: s.hs, awayScore: s.as, date: s.d},
       }));
       // 드롭다운 — 기록이 있는 시즌만(이번·직전)
       const seasons = [[curName, aggCur], [prevName, aggPrev]]
         .filter(([, a]) => a && ((a.pl || {})[playerId] || (a.euro || {})[playerId]))
         .map(([name]) => ({name, senior: true, youth: false}));
-      const teamId = reg.t || null;
-      const pl = teamId ? await leagueList(PA.PL).catch(() => []) : [];
       const tm = pl.map(m => (m.h.id === teamId ? m.h : m.a.id === teamId ? m.a : null)).find(Boolean);
       const profile = {
         name: (prof && prof.name) || reg.n || '',
@@ -2188,7 +2196,7 @@ export default async function handler(req, res) {
         id: playerId, src: 'pa', profile,
         season: seasonName_, seasons,
         preferredFoot: '', contractEnd: null,
-        competitions, shotmap, heatmap: [], traits: null, youthCareer: [], career: [],
+        competitions, shotmap, heatmap: [], traits: attackingRadar(agg, playerId), youthCareer: [], career: [],
       };
       if(!Object.keys(competitions).length && !prof) throw new Error('선수 기록 없음');
       if(!wantPrevSeason){
@@ -2196,9 +2204,9 @@ export default async function handler(req, res) {
         const strip = c => JSON.stringify(c, (k, v) => (k === 'percentileRank' || k === 'percentileRankPer90') ? undefined : v);
         result.changedOther = !prevResult || strip(prevResult.competitions) !== strip(result.competitions)
           || JSON.stringify(prevResult.shotmap) !== JSON.stringify(result.shotmap);
-        result.changedTraits = false;
+        result.changedTraits = JSON.stringify(prevResult?.traits) !== JSON.stringify(result.traits);
         // 바뀌었을 때만 쓴다(같은 값을 열 때마다 다시 쓰지 않는다)
-        if(result.changedOther || !prevResult || prevResult.src !== 'pa') await kvSetPlayer(playerId, result);
+        if(result.changedOther || result.changedTraits || prevResult?.schemaV !== PLAYER_SEASON_SCHEMA || prevResult?.src !== 'pa') await kvSetPlayer(playerId, result);
       } else if(aggPrev && Object.keys(competitions).length){
         // 직전 시즌 합계가 다 쌓였을 때만 영구 저장(크론이 아직 채우는 중이면 반쪽이 굳는다)
         const prevList = await leagueList(PA.PL, prevName, {maxAgeMs: 30 * 86400000}).catch(() => []);

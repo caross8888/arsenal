@@ -4681,7 +4681,7 @@ function renderTeamInfoPanel(t){
     var dday=nd?Math.max(0,kstDayDiff(nd.getTime())):null;
     h+='<div class="mm-card-title" style="padding:14px 16px 6px">다음 경기</div>'
       +'<div style="display:flex;align-items:center;gap:10px;margin:0 16px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border-bright);border-radius:12px">'
-      +((t.nextMatch.opponentCrest||t.nextMatch.opponentId)?'<img src="'+(t.nextMatch.opponentCrest||('https://images.fotmob.com/image_resources/logo/teamlogo/'+t.nextMatch.opponentId+'.png'))+'" alt="" style="width:26px;height:26px" onerror="this.style.visibility=\'hidden\'">':'')
+      +((t.nextMatch.opponentCrest||fotmobCrest(t.nextMatch.opponentId))?'<img src="'+(t.nextMatch.opponentCrest||fotmobCrest(t.nextMatch.opponentId))+'" alt="" style="width:26px;height:26px" onerror="this.style.visibility=\'hidden\'">':'')
       +'<div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:700">'+(t.nextMatch.home?'vs ':'@ ')+t.nextMatch.opponent+'</div>'
       +'<div style="font-size:11px;color:var(--text-secondary)">'+compKo(t.nextMatch.competition)+(when?' · '+when:'')+'</div></div>'
       +(dday!=null?'<span style="font-family:var(--fd);font-size:15px;color:var(--red);background:rgba(239,1,7,.12);border-radius:8px;padding:3px 8px">D-'+dday+'</span>':'')
@@ -4707,8 +4707,9 @@ function renderTeamInfoPanel(t){
     h+='<div class="mm-card-title" style="padding:16px 16px 8px">주요 선수</div>'
       +'<div style="display:grid;grid-template-columns:repeat('+topRows.length+',1fr);gap:8px;padding:0 16px">';
     topRows.forEach(function(r){
+      var photo=r[1].photo||(/^\d+$/.test(r[1].id)?'https://images.fotmob.com/image_resources/playerimages/'+r[1].id+'.png':'');
       h+='<div style="background:var(--surface2);border:1px solid var(--border-bright);border-radius:12px;padding:10px 6px;text-align:center">'
-        +'<img src="'+(r[1].photo||('https://images.fotmob.com/image_resources/playerimages/'+r[1].id+'.png'))+'" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;object-position:top;background:var(--surface3)" onerror="this.style.visibility=\'hidden\'">'
+        +(photo?'<img src="'+photo+'" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;object-position:top;background:var(--surface3)" onerror="this.style.visibility=\'hidden\'">':'<div style="height:44px"></div>')
         +'<div style="font-family:var(--fd);font-size:19px;color:var(--gold);margin-top:6px;line-height:1">'+r[1].value+r[2]+'</div>'
         +'<div style="font-size:11px;font-weight:700;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+lastNameOf(r[1].name)+'</div>'
         +'<div style="font-size:9px;letter-spacing:.5px;color:var(--text-secondary);text-transform:uppercase;margin-top:2px">'+r[0]+' 1위</div></div>';
@@ -7513,7 +7514,7 @@ function openMatchModal(m, isAuto, opts){
     if(!content) return;
     content.className='';
     // PC 우측 패널은 라이브 경기여도 모바일 인라인 펼치기 같은 자동
-    // 갱신 폴러가 따로 없다 — pollLiveOnce(30초 간격, 목록 카드 점수/시계
+    // 갱신 폴러가 따로 없다 — pollLiveOnce(20초 간격, 목록 카드 점수/시계
     // 갱신용)가 "지금 패널에 이 경기가 떠 있다"를 알 수 있게 참조를
     // 남겨둔다.
     content._liveMatchRef = m;
@@ -9051,7 +9052,8 @@ function pkLoad(r){
 function pkCrest(t){
   var short=gmEsc(String(t.name||'').slice(0,2));
   // 승부예측 팀 엠블럼 — 서버가 주는 주소(PitchAPI)가 먼저, 옛 Fotmob 숫자 id면 Fotmob CDN
-  var src=t.img||('https://images.fotmob.com/image_resources/logo/teamlogo/'+t.id+'.png');
+  var src=t.img||fotmobCrest(t.id);
+  if(!src) return '<span class="pk-crest-ph">'+short+'</span>';
   return '<img class="pk-crest" src="'+gmEsc(src)+'" alt="" loading="lazy" onerror="this.outerHTML=\'<span class=&quot;pk-crest-ph&quot;>'+short+'</span>\'">';
 }
 function pkWhen(iso){
@@ -12413,7 +12415,7 @@ function showSec(id,btn,fromHistory){
 })();
 // ── 라이브 카드 확장 ──
 var _liveExpandTimers = {}; // matchId → {timer, progressTimer, startTime}
-var LIVE_REFRESH_SEC = 30;
+var LIVE_REFRESH_SEC = 20;
 
 function openLiveExpand(m, panel){
   loadLiveExpand(m, panel);
@@ -12457,7 +12459,7 @@ function updateCardCommentary(m){
   // 실제 존재 확인은 fetch가 끝난 뒤 el2에서 한다.
   var comp = m.competition&&m.competition.short || 'PL';
   var slug = comp==='UCL'?'uefa.champions':comp==='FAC'?'eng.fa':comp==='EFL'?'eng.league_cup':comp==='CS'?'eng.charity':comp==='FR'?'club.friendly':'eng.1';
-  // 코멘터리는 상세 데이터(Fotmob)에 없어서 ESPN 코멘터리를 따로 받는다(최신순이라 [0]이 가장 최근).
+  // 코멘터리는 Pitch 점수 파일에 없어 ESPN에서 따로 받는다(최신순이라 [0]이 가장 최근).
   // 받은 목록은 코멘트 탭용으로도 기억해 둔다. 브라우저가 ESPN에서 바로 받고, 실패하면 서버로(위 ESPN 직접 라이브).
   espnLiveOf(m).then(function(r){
     if(r) return applyCardComment(m, r.commentary);
@@ -12831,7 +12833,7 @@ function loadLiveCommentary(matchId, btn){
   var panel = scope ? scope.querySelector('[id="live-panel-commentary"]') : document.getElementById('live-panel-commentary');
   if(!panel || panel.dataset.loaded==='1' || panel.dataset.loading==='1') return;
   panel.dataset.loading='1';
-  // 라이브 중 ESPN에서 직접 받고 있는 경기면(30초마다 _liveCommentary가 갱신된다) 서버를 부르지 않는다
+  // 라이브 중 ESPN에서 직접 받고 있는 경기면(20초마다 _liveCommentary가 갱신된다) 서버를 부르지 않는다
   (_espnEv[matchId] && _liveCommentary[matchId] ? Promise.resolve({commentary: _liveCommentary[matchId]})
     : (window.apiFetch||apiFetch)(FN+'/match?id='+encodeURIComponent(matchId)+'&commentary=1'))
     .then(function(d){
@@ -12986,7 +12988,7 @@ function liveSwitchSide(btn, panelId, side){
   });
 }
 
-// 라이브 상세를 30초마다 innerHTML로 통째로 다시 그릴 때, 보고 있던 상위 탭
+// 라이브 상세를 20초마다 innerHTML로 통째로 다시 그릴 때, 보고 있던 상위 탭
 // (경기정보/선발/선수 스탯)과 탭별 홈/원정 선택을 기억했다가 되살린다. 예전엔
 // 옛 버튼 클래스(.mm-team-tab)로만 원정 선택을 찾아서, 지금 쓰는 .rec-subnav-btn
 // 에선 못 찾고 매 갱신마다 홈으로 튀었다 — 클래스 대신 [data-side]로 찾는다.
@@ -13036,10 +13038,26 @@ function liveSwitchTab(btn, panel){
 
 
 // ── ESPN 직접 라이브 (사용자 지정 2026-10) ──
-// 라이브 중 점수·시간·최근 코멘트를 우리 서버 대신 브라우저가 ESPN 공개 API에서 바로 받는다(CORS 허용 확인).
-// 보는 사람마다 30초마다 서버를 부르면 사람 수만큼 Cloudflare 요청이 쌓여(1,000명이 2시간이면 24만 건 —
-// 무료 하루 10만 건) 사이트 API가 통째로 멈출 수 있었다. ESPN이 실패하면 예전처럼 서버로 받는다.
-// 일정·경기 id는 Fotmob 기준이라 ESPN 경기 id는 그날 스코어보드에서 아스날(ESPN 팀 359)이 낀 경기로 찾는다.
+// 공용 점수 파일을 20초 단위로 캐시한다. 엠블럼·상세를 포함한 전체 일정을 다시 받지 않는다.
+var _scoreSlot = null, _scoreRequest = null;
+function pitchScoreOf(m){
+  if(!DATA_BASE || !/^m_\w+$/.test(m.id)) return Promise.resolve(null);
+  var slot = Math.floor(Date.now()/20000);
+  if(_scoreSlot !== slot){
+    _scoreSlot = slot;
+    _scoreRequest = dataFile('live.json?v='+slot, 45000);
+  }
+  return _scoreRequest.then(function(r){
+    if(!r || r.id !== m.id || !(Math.abs(Date.now()-Date.parse(r.at)) < 45000)) return null;
+    if(r.state==='pre') return m.status==='IN_PLAY' ? null : r;
+    if((r.state!=='in' && r.state!=='post') || !Number.isInteger(r.home) || !Number.isInteger(r.away)) return null;
+    return r;
+  });
+}
+function liveScoreOf(m){
+  return pitchScoreOf(m).then(function(r){ return r || espnLiveOf(m); });
+}
+// ESPN은 컵대회·문자 중계와 공용 파일 장애 시에 사용한다.
 var ESPN_ARSENAL = '359', _espnEv = {};
 function espnFetch(url){
   var ac = window.AbortController ? new AbortController() : null, to = ac ? setTimeout(function(){ ac.abort(); }, 7000) : 0;
@@ -13108,7 +13126,15 @@ function espnLiveOf(m){
 // 변환은 서버의 ESPN 예비 경로와 같은 파일(public/live/espn-match.js)을 쓴다. 평점·xG·결장자처럼 Fotmob에만 있는
 // 항목은 빠진다. 진행 중 경기가 아니거나, 카드와 ESPN의 홈/원정이 다르거나(중립 경기 등), 실패하면 null → 서버.
 var ESPN_MATCH_JS = '/live/espn-match.js?v=1', _espnMatchMod = null;
+// 점수 카드의 문자 중계와 펼친 상세 패널이 같은 ESPN 요청을 공유한다.
+var _detailRequest = null;
 function espnDetailOf(m){
+  if(!m || m.status !== 'IN_PLAY') return Promise.resolve(null);
+  if(!_detailRequest || _detailRequest.id !== m.id || Date.now()-_detailRequest.at >= 5000)
+    _detailRequest = {id:m.id, at:Date.now(), promise:fetchEspnDetail(m)};
+  return _detailRequest.promise;
+}
+function fetchEspnDetail(m){
   if(!m || m.status !== 'IN_PLAY') return Promise.resolve(null);
   return espnEventFor(m).then(function(ev){
     if(!ev) return null;
@@ -13126,7 +13152,17 @@ function espnDetailOf(m){
 }
 // 라이브 상세 받기 — 진행 중이면 ESPN, 아니면(또는 ESPN 실패) 서버 주소로
 function liveDetailFetch(m, url){
-  return espnDetailOf(m).then(function(d){ return d || (window.apiFetch||apiFetch)(url); });
+  var detail = espnDetailOf(m).then(function(d){ return d || (window.apiFetch||apiFetch)(url); });
+  return Promise.all([detail, pitchScoreOf(m)]).then(function(pair){
+    var d = pair[0], r = pair[1];
+    if(r && r.state==='in' && d && d.homeTeam && d.awayTeam){
+      return Object.assign({},d,{
+        homeTeam:Object.assign({},d.homeTeam,{score:r.home}),
+        awayTeam:Object.assign({},d.awayTeam,{score:r.away})
+      });
+    }
+    return d;
+  });
 }
 function applyCardComment(m, list){
   if(list.length) _liveCommentary[m.id] = list;
@@ -13150,24 +13186,25 @@ function applyLiveCard(m, r){
 }
 
 // ── 라이브 폴링 ──
-// 30초마다 ESPN에서 직접 받고(위), 3분에 한 번·ESPN 실패·경기 종료 때만 서버 일정을 받는다
-// (서버 응답은 가장자리 캐시 20초라 보는 사람 수와 상관없이 서버는 거의 안 돈다).
-var _liveTimer = null, _liveList = [], _liveTick = 0;
+// 점수는 Pitch 공용 파일에서, 문자 중계는 ESPN에서 받는다. 종료 시 전체 일정을 갱신한다.
+var _liveTimer = null, _liveList = [];
 function pollLiveOnce(){
-  if(document.hidden) return; // 백그라운드면 스킵
-  _liveTick++;
-  if(!_liveList.length || _liveTick % 6 === 0) return pollLiveServer();
-  var list = _liveList.slice();
-  Promise.all(list.map(espnLiveOf)).then(function(rs){
-    if(rs.some(function(r){ return !r; })) return pollLiveServer();
-    var ended = false;
+  if(document.hidden) return;
+  if(!_liveList.length) return pollLiveServer();
+  var list = _liveList;
+  Promise.all(list.map(liveScoreOf)).then(function(rs){
+    if(list !== _liveList || !_liveTimer) return;
+    if(rs.some(function(r){ return !r || r.state !== 'in'; })) return pollLiveServer();
     rs.forEach(function(r, i){
-      if(r.state !== 'in'){ ended = true; return; }
-      applyLiveCard(list[i], r);
-      applyCardComment(list[i], r.commentary);
+      var m = list[i];
+      m.clock = r.clock;
+      m.isHT = r.isHT;
+      m.score = Object.assign({}, m.score, {fullTime:{home:r.home, away:r.away}});
+      applyLiveCard(m, r);
+      if(r.commentary) applyCardComment(m, r.commentary);
+      else espnDetailOf(m).then(function(d){ if(d && d.commentary) applyCardComment(m, d.commentary); });
     });
     liveDesktopRefresh(list.map(function(m){ return m.id; }));
-    if(ended) pollLiveServer();   // 끝났으면 서버 일정으로 마무리(다음 경기·D-day)
   });
 }
 function pollLiveServer(){
@@ -13195,7 +13232,7 @@ function pollLiveServer(){
 function liveDesktopRefresh(liveIds){
       // PC 우측 패널에 지금 이 라이브 경기가 떠 있으면(openMatchModal이
       // content._liveMatchRef에 남겨둔 참조), 모바일 인라인 펼치기의
-      // startLiveExpandPolling과 동등하게 상세 탭 내용도 30초마다 새로
+      // startLiveExpandPolling과 동등하게 상세 탭 내용도 20초마다 새로
       // 받아온다 — 목록 카드 점수/시계만 갱신하고 패널은 그대로 두면
       // 우측 패널을 계속 보고 있는 사람만 실시간 갱신에서 빠지게 된다.
       // 모바일 모달도 열려 있으면 같은 방식으로(사용자 지정 — 킥오프 전에 연 모달이 경기 전 모양 그대로였다)
@@ -13223,7 +13260,8 @@ function liveDesktopRefresh(liveIds){
 }
 function startLivePolling(){
   if(_liveTimer) return;
-  _liveTimer = setInterval(pollLiveOnce, 30000);
+  _liveTimer = setInterval(pollLiveOnce, LIVE_REFRESH_SEC * 1000);
+  pollLiveOnce();
 }
 function stopLivePolling(){
   if(_liveTimer){clearInterval(_liveTimer);_liveTimer=null;}
@@ -13239,7 +13277,7 @@ function stopLivePolling(){
 var _kickoffTimer = null;
 var _kickoffCheckTimer = null;
 var _kickoffCheckCount = 0;
-var _kickoffNext = null;   // 감시 중인 다음 경기(ESPN 직접 확인용)
+var _kickoffNext = null;   // 감시 중인 다음 경기
 var _kickoffList = [];     // 감시 대상 후보(끝난 경기를 빼고 다시 걸 때 쓴다)
 var _kickoffGen = 0;       // 감시를 멈추거나 다시 걸 때마다 +1 — 그 전에 떠난 ESPN 확인 응답은 버린다
 var KICKOFF_STALE_MS = 3*3600*1000;   // 킥오프가 이보다 오래 지난 "예정" 경기는 옛 캐시 값으로 보고 감시하지 않는다
@@ -13275,13 +13313,9 @@ function startKickoffBurstCheck(){
 function checkKickoffTransition(){
   if(document.hidden) return; // 백그라운드면 스킵 — 포그라운드 복귀 시 visibilitychange가 즉시 재확인
   _kickoffCheckCount++;
-  // 킥오프 전 1분마다 확인도 ESPN에서 직접 — 아직 시작 전('pre')이면 서버를 안 부른다.
-  // 시작했거나 ESPN을 못 읽으면 서버 일정으로 확인한다(서버 응답은 가장자리 캐시 20초).
-  // 이미 끝난 경기('post')면 서버를 부르지 않고 그 경기를 빼고 다음 경기로 다시 건다. 화면이 localStorage의
-  // 옛 일정(경기 전 값)을 먼저 그리면 끝난 경기를 "다음 경기"로 감시하게 되는데, 예전엔 그때마다 서버를
-  // 불러서 경기 다음 날 아침 재방문자마다 Fotmob·KV 쓰기 5회가 돌았다(실측: 20분에 14번).
+  // 시작 전에는 공용 점수만 확인하고 시작이 감지되면 전체 일정을 갱신한다.
   var nx = _kickoffNext, gen = _kickoffGen;
-  (nx && nx.utcDate ? espnLiveOf(nx) : Promise.resolve(null)).then(function(r){
+  (nx && nx.utcDate ? liveScoreOf(nx) : Promise.resolve(null)).then(function(r){
     if(gen !== _kickoffGen) return;   // 그 사이 새 일정으로 감시가 바뀌었다(캐시 → 새 응답)
     if(r && r.state === 'post') return scheduleKickoffWatch(_kickoffList.filter(function(m){ return m.id !== nx.id; }));
     if(r && r.state === 'pre' && _kickoffCheckCount < KICKOFF_CHECK_MAX) return;
@@ -14428,7 +14462,7 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
           competitions: (live.competitions && Object.keys(live.competitions).length) ? live.competitions : p.competitions,
           shotmap: live.shotmap && live.shotmap.length ? live.shotmap : p.shotmap,
           heatmap: live.heatmap && live.heatmap.length ? live.heatmap : p.heatmap,
-          traits: live.traits || p.traits,
+          traits: live.src==='pa' ? live.traits : live.traits || p.traits,
         };
         _pmCurrentSeasonSnapshot = currentSnap;
         // "이번 시즌" 화면은 아니지만, p(=allPlayers의 같은 객체)는 그대로
@@ -14439,7 +14473,7 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
       }
       var merged = Object.assign({}, p, {
         competitions: (live.competitions && Object.keys(live.competitions).length) ? live.competitions : p.competitions,
-        traits: live.traits || p.traits,
+        traits: live.src==='pa' ? live.traits : live.traits || p.traits,
         shotmap: live.shotmap && live.shotmap.length ? live.shotmap : p.shotmap,
         heatmap: live.heatmap && live.heatmap.length ? live.heatmap : p.heatmap,
         career: (live.career && live.career.length) ? live.career : p.career,
@@ -14529,6 +14563,8 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
       // firstFill이면 이번이 모달을 연 뒤 값이 처음 채워지는 순간이라, traits가 1~2점
       // 달라졌더라도 "바뀐 것"으로 보여줄 게 아니다 — 아래 조용한 경로로 흘려보낸다.
       if(!otherChanged && traitsChanged && !firstFill && traitsBoxPre && hasNewTraits){
+        var caption=traitsBoxPre.querySelector('.pm-section-sub');
+        if(caption) caption.textContent=merged.traits.title;
         traitsBoxPre.style.transition = 'opacity .16s ease';
         traitsBoxPre.style.opacity = '0.15';
         setTimeout(function(){
@@ -15155,9 +15191,11 @@ function shotDetailHTML(s){
   // 팀/스코어 헤더 — 다른 섹션과 동일하게 배경/테두리 없이, 전부 중앙 정렬
   h+='<div style="display:flex;align-items:center;justify-content:center;gap:6px;padding:12px 10px 4px;text-align:center;">';
   h+='<div style="flex:1;min-width:0;font-size:11px;font-weight:600;color:var(--text);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(m.home||'')+'</div>';
-  if(m.homeId) h+='<img src="'+fotmobCrest(m.homeId)+'" style="width:18px;height:18px;object-fit:contain;flex-shrink:0;" onerror="this.style.display=\'none\'">';
+  var homeLogo=m.homeCrest||fotmobCrest(m.homeId);
+  if(homeLogo) h+='<img src="'+homeLogo+'" style="width:18px;height:18px;object-fit:contain;flex-shrink:0;" onerror="this.style.display=\'none\'">';
   h+='<div style="font-size:16px;font-weight:900;color:var(--text);flex-shrink:0;padding:0 4px;">'+hs+' - '+as+'</div>';
-  if(m.awayId) h+='<img src="'+fotmobCrest(m.awayId)+'" style="width:18px;height:18px;object-fit:contain;flex-shrink:0;" onerror="this.style.display=\'none\'">';
+  var awayLogo=m.awayCrest||fotmobCrest(m.awayId);
+  if(awayLogo) h+='<img src="'+awayLogo+'" style="width:18px;height:18px;object-fit:contain;flex-shrink:0;" onerror="this.style.display=\'none\'">';
   h+='<div style="flex:1;min-width:0;font-size:11px;font-weight:600;color:var(--text);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(m.away||'')+'</div>';
   h+='</div>';
   // var(--text-dim)은 이 앱 배경에서 실측상 거의 안 보이는 색이라
