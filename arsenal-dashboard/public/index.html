@@ -3310,7 +3310,12 @@ function apiFetch(url, opts){
   // 매분). 운영에선 묶음이 데이터 파일(home.json, CDN)이라 Worker·KV가 안 돈다.
   if(hm && HOME_TYPES.indexOf(hm[1])>=0 && DATA_BASE && _homeReq && Date.now()-_homeAt >= 60000) _homeReq = null;
   if(hm && HOME_TYPES.indexOf(hm[1])>=0 && (!_homeReq || Date.now()-_homeAt < 60000)){
-    return homeBundle().then(function(b){ var part=b && b.parts && b.parts[hm[1]]; return part ? JSON.parse(JSON.stringify(part)) : apiFetchOne(url, opts); });   // 복사본 — 같은 항목을 두 곳에서 받아 각자 고쳐 써도 서로 안 섞이게
+    return homeBundle().then(function(b){
+      var part=b && b.parts && b.parts[hm[1]];
+      if(hm[1]==='squad' && part?.rosterVersion!==2) return apiFetchOne(url+'&v=2',opts);
+      // 각 화면에서 독립적으로 수정할 수 있도록 복사한다.
+      return part ? JSON.parse(JSON.stringify(part)) : apiFetchOne(url,opts);
+    });
   }
   var hy = !(opts && opts.fresh) && /\/holidays\?year=(\d{4})$/.exec(url);
   var df = !(opts && opts.fresh) && (DATA_SINGLE[url] || (hy && 'holidays-'+hy[1]+'.json'));
@@ -5073,10 +5078,9 @@ function renderTeamOfWeek(players){
 function loadSquad(){
   var el=document.getElementById('sqGrid');
   var _t0=Date.now();
-  apiFetchCached(FN+'/football?type=squad', 'squad', function(data){
+  apiFetchCached(FN+'/football?type=squad', 'squad-v2', function(data){
     withMinLoading(document.getElementById('sqGrid'), _t0, function(){
       allPlayers=data.squad||[];
-      _clubChanges=data.clubChanges||[];
       renderSq(_sqActiveFilter);
       // 부상 데이터가 먼저 와서 PC 부상자 현황이 그려졌다면, 선수단 사진(Fotmob)으로 다시 그린다
       var panel=document.getElementById('sqDetailPanel');
@@ -5163,27 +5167,6 @@ function posShortFor(p){
   var key=(p.position||'').toLowerCase().replace(/_/g,'').replace(/-/g,'').replace(/ /g,'');
   return POS_SHORT[key]||p.posGroup||'';
 }
-var _clubChanges=[];
-function squadRecordsHTML(players, changes){
-  var youth=players.filter(function(p){return p.academyListed;});
-  if(!youth.length && !changes.length) return '';
-  var h='<summary style="cursor:pointer;font-weight:700;padding:12px">선수단 변동'
-    +(changes.length?' · 출전팀 변경 '+changes.length+'건':'')
-    +(youth.length?' · 유스 명단 일치 '+youth.length+'명':'')+'</summary>';
-  if(changes.length){
-    h+='<div style="padding:0 12px 8px;color:var(--text-secondary)">이번 시즌과 직전 시즌의 출전 기록을 비교했습니다. 이적·임대 여부는 알 수 없습니다.</div>';
-    changes.forEach(function(c){
-      h+='<div class="pm-career-row"><b>'+gmEsc(c.name)+'</b><span>'+gmEsc(c.from)+' → '+gmEsc(c.to)+'</span></div>';
-    });
-  }
-  if(youth.length){
-    h+='<div style="padding:12px;color:var(--text-secondary)">유스 명단과 이름이 일치하는 1군 경기 명단 선수</div>';
-    youth.forEach(function(p){
-      h+='<div class="pm-career-row"><b>'+gmEsc(p.name)+'</b><span>'+(p.appearances?p.appearances+'경기 출전':'교체 명단')+'</span></div>';
-    });
-  }
-  return h;
-}
 function renderSq(filter){
   var el=document.getElementById('sqGrid');
   var SQ_GROUP_ORDER={GK:0,DF:1,MF:2,FW:3};
@@ -5197,15 +5180,6 @@ function renderSq(filter){
     el.appendChild(buildSqManagerBanner());
   }
 
-  if(filter==='all' && _sqActiveLevel==='first'){
-    var records=squadRecordsHTML(list,_clubChanges);
-    if(records){
-      var details=document.createElement('details');
-      details.style.cssText='grid-column:1/-1;background:var(--surface2);border:1px solid var(--border-bright);border-radius:12px;font-size:12px';
-      details.innerHTML=records;
-      el.appendChild(details);
-    }
-  }
   var POS_GROUP_CLS={GK:'gk',DF:'df',MF:'mf',FW:'fw'};
 
   list.forEach(function(p){

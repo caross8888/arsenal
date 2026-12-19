@@ -47,25 +47,6 @@ export function careerRows(books, id){
   return rows.sort((a,b) => b.last.localeCompare(a.last));
 }
 
-// 전 시즌 마지막 출전팀과 이번 시즌의 팀별 최종 출전을 비교한다.
-// 팀이 바뀌어도 실제 출전이 없다면 이적·방출로 분류하지 않는다.
-export function clubChanges(current, previous, arsenal){
-  const changes = [];
-  if(!current) return changes;
-  const ordered = p => Object.entries(p?.teams || {}).sort((a,b) => a[1].last.localeCompare(b[1].last));
-  for(const [id, player] of Object.entries(current.players)){
-    let prev = ordered(previous?.players[id]).at(-1)?.[0];
-    for(const [team, row] of ordered(player)){
-      if(prev && prev !== team && (prev === arsenal || team === arsenal)){
-        changes.push({id, name:player.name, from:current.clubs[prev] || previous?.clubs[prev],
-          to:current.clubs[team], last:row.last});
-      }
-      prev = team;
-    }
-  }
-  return changes.sort((a,b) => b.last.localeCompare(a.last));
-}
-
 export function managerSeasons(books, coachId, PA){
   if(String(coachId) !== '24011') return [];
   const result = [];
