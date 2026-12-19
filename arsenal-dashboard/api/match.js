@@ -292,8 +292,10 @@ async function buildFromPitch(matchId){
 
   // ── 상대 전적(두 팀 기준 통산 + 최근 5경기) ──
   // PitchAPI /h2h는 끝난 경기에만 값이 있어서, 비면 리그 목록(이번·직전 시즌)으로 만든다
-  if(!h2hRaw || !h2hRaw.total_matches) h2hRaw = await h2hFromLists(home.id, away.id, info.time_utc).catch(() => h2hRaw);
-  const rec = ((h2hRaw && h2hRaw.recent_matches) || []).filter(m => m.finished && m.time_utc !== info.time_utc).slice(0, 5);
+  if(!h2hRaw || !h2hRaw.total_matches) h2hRaw = await h2hFromLists(home.id, away.id, info.time_utc, {archive: !played}).catch(() => h2hRaw);
+  const rec = ((h2hRaw && h2hRaw.recent_matches) || []).filter(m => m.finished && m.score_home != null && m.score_away != null &&
+      Date.parse(m.time_utc) < (Date.parse(info.time_utc) || Date.now()))
+    .sort((a,b) => Date.parse(b.time_utc) - Date.parse(a.time_utc)).slice(0, 5);
   const crestOf = t => (t && (t.id === home.id ? home.crest : t.id === away.id ? away.crest : t.image_url)) || null;
   const h2h = rec.length ? {
     summary: h2hRaw.total_matches ? `${h2hRaw.home_wins}승 ${h2hRaw.draws}무 ${h2hRaw.away_wins}패` : '',

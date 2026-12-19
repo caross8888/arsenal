@@ -1,3 +1,5 @@
+import {HEAT_KEY, emptyHeatmaps, addMatchHeatmaps} from './_heatmaps.js';
+import {ARTETA_KEY, officialResults} from './_arteta.js';
 import {RECORD_KEY, emptyRecords, recordMatch} from './_records.js';
 // api/_pitch.js — PitchAPI(https://api.pitchapi.dev/v1) 공용 모듈. 엔드포인트가 아니다(_로 시작).
 //
@@ -96,6 +98,19 @@ async function kvCmd(cmd){
   if(!r.ok) throw new Error('KV ' + r.status);
   return (await r.json()).result;
 }
+// 한 대회의 일정이 일시적으로 누락돼도 누적 경기 수는 유지한다. 점수 정정은 같은 ID에 덮어쓴다.
+export async function syncArteta(matches, assets){
+  const updates = officialResults(matches, PA.ARSENAL);
+  if(!kvReady() || !assets || !Object.keys(updates).length) return;
+  const raw = await kvCmd(['GET', ARTETA_KEY]);
+  if(raw === undefined) throw new Error('감독 전적 조회 실패');
+  const old = raw === null ? {} : JSON.parse(raw);
+  if(Object.keys(updates).every(id => JSON.stringify(old[id]) === JSON.stringify(updates[id]))) return;
+  const managers = await assets.fetch(new Request('https://coyg.co.kr/data/managers.json')).then(r => r.json());
+  if(!managers.some(m => m.id === 'mgr_arteta' && m.to_year === null)) return;
+  await kvCmd(['SET', ARTETA_KEY, JSON.stringify({...old,...updates})]);
+}
+
 export async function kvGet(key){
   if(!kvReady()) return null;
   try { const v = await kvCmd(['GET', key]); return v ? JSON.parse(v) : null; } catch(_){ return null; }
@@ -395,9 +410,9 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   for(const lg of EURO_LEAGUES) lists[lg] = await leagueList(lg, season, {maxAgeMs: maxAge || 30 * 60 * 1000}).catch(() => []);
   // 읽기 실패를 빈 시즌으로 오인해 기존 합계를 덮어쓰지 않는다.
   if(!kvReady()) throw new Error('KV 설정 없음');
-  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season)]);
-  if(!Array.isArray(stored) || stored.length !== 4) throw new Error('시즌 기록 조회 실패');
-  const [meta0, agg0, shots0, book0] = stored.map(v => v == null ? null : JSON.parse(v));
+  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season), HEAT_KEY(season)]);
+  if(!Array.isArray(stored) || stored.length !== 5) throw new Error('시즌 기록 조회 실패');
+  const [meta0, agg0, shots0, book0, heat0] = stored.map(v => v == null ? null : JSON.parse(v));
   const book = book0 || emptyRecords();
   const meta = meta0 || {}, agg = agg0 && agg0.v === 1 ? agg0 : emptyAgg(), shots = shots0 || {};
   let metaChanged = false, aggChanged = false, shotsChanged = false;
@@ -454,7 +469,22 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     try { meta[m.id] = metaOf(await paGet(`/matches/${m.id}`)); metaChanged = true; report.rounds++; }
     catch(e){ report.failed++; report.lastError = e.message; break; }
   }
+  // 선수·팀 기록을 우선 처리한 뒤 남은 예산에서 아스날 경기만 수집한다.
+  const heat = heat0 || emptyHeatmaps();
+  const heatPending = [PA.PL, ...EURO_LEAGUES].flatMap(lg =>
+    lists[lg].filter(m => isOurs(m) && settled(m) && !heat.done[m.id] && (heat.retry[m.id] || 0) <= now)
+      .map(m => ({m, lg}))).sort((a,b) => Date.parse(b.m.t) - Date.parse(a.m.t));
+  let heatAttempts = 0;
+  report.heatmaps = 0;
+  for(const {m, lg} of heatPending){
+    if(used() >= budget || heatAttempts >= 3) break;
+    heatAttempts++;
+    const data = await paGet(`/matches/${m.id}/heatmaps?frame=acting_ltr`, {ms:5000}).catch(() => null);
+    if(addMatchHeatmaps(heat, m.id, PA_COMP[lg].code, data, PA.ARSENAL)) report.heatmaps++;
+    else heat.retry[m.id] = now + 6 * 3600000;
+  }
   const writes = msWrites.slice();
+  if(heatAttempts) writes.push([HEAT_KEY(season), heat]);
   if(added || missing.length > batch.length) writes.push([RECORD_KEY(season), book]);
   if(historical){
     const complete = EURO_LEAGUES.every(lg => lists[lg].length) &&
@@ -468,6 +498,7 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   report.pending = needMeta.filter(m => !meta[m.id]).length + needStats.filter(x => !agg.done[x.m.id]).length;
   report.records = added;
   report.pending += missing.length > batch.length ? missing.length - batch.length : 0;
+  report.pending += heatPending.length - heatAttempts;
   report.calls = used();
   return report;
 }
@@ -497,7 +528,7 @@ export function roundsFor(matches, meta){
 
 // 상대 전적 대체 — PitchAPI /h2h는 끝난 경기에만 값을 준다(실측: 예정 경기는 전부 0). 예정 경기는 리그 목록
 // (이번·직전 시즌 PL·유럽대항전 — 무료 플랜이 읽는 범위)에서 두 팀 맞대결을 모아 같은 모양으로 만든다.
-export async function h2hFromLists(homeId, awayId, beforeIso){
+export async function h2hFromLists(homeId, awayId, beforeIso, {archive = false} = {}){
   const cur = currentSeason(), prev = seasonName(seasonStartYear() - 1);
   const jobs = [];
   for(const season of [cur, prev]) for(const lg of [PA.PL, ...EURO_LEAGUES])
@@ -510,12 +541,40 @@ export async function h2hFromLists(homeId, awayId, beforeIso){
     seen.add(m.id); ms.push(m);
   }
   ms.sort((a, b) => Date.parse(b.t) - Date.parse(a.t));
-  let hw = 0, d = 0, aw = 0;
-  for(const m of ms){
-    const homeGoals = m.h.id === homeId ? m.sh : m.sa, awayGoals = m.h.id === homeId ? m.sa : m.sh;
-    if(homeGoals > awayGoals) hw++; else if(homeGoals < awayGoals) aw++; else d++;
+  const recent = ms.map(m => ({
+    time_utc: m.t, home: {id: m.h.id, name: m.h.n, image_url: m.h.img},
+    away: {id: m.a.id, name: m.a.n, image_url: m.a.img},
+    score_home: m.sh, score_away: m.sa, finished: true,
+  }));
+  // 예정 경기에는 비어 있을 수 있다. 이전 종료 경기 한 건을 기준으로 과거 목록을 보강한다.
+  if(archive && ms.length){
+    const old = await paGet(`/matches/${ms[0].id}/h2h`, {ms: 3000, ttlMs: 3600000}).catch(() => null);
+    const known = new Set(recent.map(m => h2hEventKey(m)));
+    for(const m of old?.recent_matches || []){
+      if(!m.finished || !Number.isInteger(m.score_home) || !Number.isInteger(m.score_away) ||
+        !(Date.parse(m.time_utc) < before) || !isH2HPair(m, homeId, awayId)) continue;
+      const key = h2hEventKey(m);
+      if(known.has(key)) continue;
+      known.add(key);
+      recent.push(m);
+    }
+    recent.sort((a,b) => Date.parse(b.time_utc) - Date.parse(a.time_utc));
   }
-  return {home_wins: hw, draws: d, away_wins: aw, total_matches: ms.length,
-    recent_matches: ms.map(m => ({time_utc: m.t, home: {id: m.h.id, name: m.h.n, image_url: m.h.img}, away: {id: m.a.id, name: m.a.n, image_url: m.a.img},
-      score_home: m.sh, score_away: m.sa, finished: true}))};
+  let homeWins = 0, draws = 0, awayWins = 0;
+  for(const m of recent){
+    const diff = (m.score_home - m.score_away) * (m.home.id === homeId ? 1 : -1);
+    if(diff > 0) homeWins++;
+    else if(diff < 0) awayWins++;
+    else draws++;
+  }
+  return {home_wins:homeWins, draws, away_wins:awayWins, total_matches:recent.length, recent_matches:recent};
+}
+
+function h2hEventKey(m){
+  return [new Date(m.time_utc).toISOString().slice(0,10), m.home.id, m.away.id].join(':');
+}
+
+function isH2HPair(m, homeId, awayId){
+  return (m.home?.id === homeId && m.away?.id === awayId) ||
+    (m.home?.id === awayId && m.away?.id === homeId);
 }
