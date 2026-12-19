@@ -1,0 +1,117 @@
+// 외부 요청 없이 기존 경기 요약 재집계 → API → 화면의 연결을 검증한다.
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+import {emptyRecords, recordMatch, RECORD_KEY, careerRows, clubChanges, managerSeasons} from '../arsenal-dashboard/api/_records.js';
+
+process.env.KV_REST_API_URL='https://test.invalid';
+process.env.KV_REST_API_TOKEN='test';
+const {PA, MS_KEY, AGG_KEY, META_KEY, currentSeason, seasonName, seasonStartYear, h2hFromLists, syncSeason, roleOfSlot, emptyAgg, foldMatch} =
+  await import('../arsenal-dashboard/api/_pitch.js');
+const {default:football}=await import('../arsenal-dashboard/api/football.js');
+const season=currentSeason(), prev=seasonName(seasonStartYear()-1);
+const a=PA.ARSENAL, b='t_Other';
+const player={id:'p_1',n:'Test Player',st:1,slot:65,min:90,t:a,g:1,as:0,sh:2,sot:1,xg:0.4,xa:0.1,sv:0,gc:0,yc:0,rc:0};
+const bench={...player,id:'p_2',n:'Sub',min:0,st:0,g:0};
+function fixture(i, home, diff, p=player){
+  return {id:'m_'+i,lg:PA.PL,at:'2025-09-0'+i+'T15:00:00Z',h:home?a:b,a:home?b:a,
+    hn:home?'Arsenal':'Other',an:home?'Other':'Arsenal',sh:2+(home?diff:0),sa:2+(home?0:diff),
+    lu:{[home?'home':'away']:{team:a,coach:'M. Arteta',xi:[p.id]}},ps:[p,bench]};
+}
+const rows=[fixture(3,true,-1),fixture(1,false,1),fixture(2,true,0,{...player,st:0,min:20,g:0,as:1})];
+const db=new Map(), get=k=>db.has(k)?JSON.stringify(db.get(k)):null;
+const agg=emptyAgg(), meta={};
+for(const row of rows){
+  db.set(MS_KEY(row.id),row); meta[row.id]={r:'1'}; foldMatch(agg,row,1);
+}
+db.set(AGG_KEY(season),agg);
+db.set(META_KEY(season),meta);
+const before=emptyRecords();
+recordMatch(before,{...fixture(1,true,0,{...player,t:b}),lu:{}},PA,roleOfSlot);
+db.set(RECORD_KEY(prev),before);
+for(const lg of [PA.PL,PA.UEL,PA.UCL]) db.set('pa:list:v1:'+lg+':'+season,{at:Date.now(),matches:lg===PA.PL?
+  rows.map(m=>({id:m.id,h:{id:m.h,n:m.hn},a:{id:m.a,n:m.an},t:m.at,st:'F',sh:m.sh,sa:m.sa})):[]});
+let calls=0;
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith('/data/players.json')) return Response.json({players:[{name:'Test Player',squadLevel:'academy'}]});
+  if(url.startsWith('https://test.invalid/mget/')) return Response.json({result:[]});
+  if(url.endsWith('/players/p_1')) return Response.json({data:{name:'Test Player'}});
+  if(!url.startsWith('https://test.invalid')){ calls++; throw new Error('외부 요청 '+url); }
+  const cmd=JSON.parse(opts.body);
+  if(url.endsWith('/pipeline')){
+    for(const [,key,value] of cmd) db.set(key,JSON.parse(value));
+    return Response.json(cmd.map(()=>({result:'OK'})));
+  }
+  if(cmd[0]==='SET'){db.set(cmd[1],JSON.parse(cmd[2]));return Response.json({result:'OK'});}
+  return Response.json({result:cmd[0]==='MGET'?cmd.slice(1).map(get):get(cmd[1])});
+};
+assert.equal((await syncSeason()).records,3);
+assert.equal((await syncSeason()).records,0);
+const book=db.get(RECORD_KEY(season)), books=[[season,book],[prev,before]];
+assert.equal(recordMatch(book,rows[0],PA,roleOfSlot),false);
+assert.equal(book.players.p_2,undefined);
+const career=careerRows(books,player.id);
+assert.equal(career.length,2);
+assert.deepEqual(career[0],{teamId:a,team:'Arsenal',season,minutes:200,appearances:3,goals:2,assists:1,roles:{DM:2},last:rows[0].at});
+assert.deepEqual(managerSeasons(books,'24011',PA),[{season,matches:3,wins:1,draws:1,losses:1}]);
+assert.deepEqual(managerSeasons(books,'123',PA),[]);
+assert.equal(clubChanges(book,null,a).length,0);
+assert.equal(clubChanges(book,before,a)[0].from,'Other');
+assert.equal(clubChanges(before,book,a)[0].to,'Other');
+const call=async(type,id)=>{
+  let result;
+  await football({query:{type,id},headers:{host:'test.invalid'}},{setHeader(){},status(){return this;},json(d){result=d;}});
+  assert.ok(result && !result.error,result?.error||type);
+  return result;
+};
+const mixed=emptyRecords();
+for(const [i,lg] of [PA.PL,PA.UCL,PA.UEL,'FR','preseason','event','l_unknown',null,undefined].entries()){
+  recordMatch(mixed,{...fixture(1,true,1),id:'game_'+i,lg},PA,roleOfSlot);
+}
+assert.equal(mixed.managers.length,3);
+mixed.managers.push({coach:'Arteta',diff:1},{coach:'Mikel Arteta',lg:'FR',diff:-1});
+assert.deepEqual(managerSeasons([[season,mixed]],'24011',PA),[{season,matches:3,wins:3,draws:0,losses:0}]);
+db.set('mgrStats:last:24011',{matches:999,wins:999});
+const manager=await call('managerStats','24011');
+assert.equal(manager.seasons[0].wins,1);
+assert.equal(manager.matches,3);
+assert.equal(manager.pointsPerGame,4/3);
+assert.equal(manager.scope,'official');
+const squad=await call('squad');
+assert.equal(squad.clubChanges.length,1);
+assert.equal(squad.squad.find(p=>p.id==='p_1').academyListed,true);
+assert.deepEqual((await call('playerDetail','p_1')).career,career);
+assert.deepEqual((await call('playerDetail','p_1')).career,career);
+// 직전 시즌에서 팀 방향이 바뀐 경기와 점수가 누락된 경기를 분리한다.
+const oldGames=[
+  {id:'m_old',t:'2024-10-03',h:{id:b},a:{id:a},sh:0,sa:2,st:'F'},
+  {id:'m_blank',t:'2024-11-03',h:{id:a},a:{id:b},sh:null,sa:null,st:'F'}
+];
+for(const lg of [PA.PL,PA.UEL,PA.UCL])
+  db.set('pa:list:v1:'+lg+':'+prev,{at:Date.now(),matches:lg===PA.PL ? oldGames : []});
+const h2h=await h2hFromLists(a,b,'2025-09-03T15:00:00Z');
+assert.equal(h2h.total_matches,3);
+assert.equal(h2h.home_wins,2);
+assert.equal(h2h.draws,1);
+assert.equal(h2h.away_wins,0);
+assert.equal(calls,0);
+const html=readFileSync('arsenal-dashboard/public/index.html','utf8');
+const ui=vm.createContext({isArsenalTeam:t=>t.id===a,modalTeamName:t=>t.name});
+for(const name of ['gmEsc','pitchCareerHTML','pmSeasonClubMerged','seasonManagerHTML','squadRecordsHTML']){
+  const start=html.indexOf('function '+name+'(');
+  assert.ok(start>0);
+  vm.runInContext(html.slice(start,html.indexOf('\nfunction ',start+1)),ui);
+}
+assert.match(ui.pitchCareerHTML(career),/수비형 미드필더/);
+assert.match(ui.pitchCareerHTML(career),/2회 · 100%/);
+assert.equal(ui.pmSeasonClubMerged({career},prev).name,'Other');
+assert.match(ui.seasonManagerHTML(manager),/1승 1무 1패/);
+assert.match(ui.squadRecordsHTML(squad.squad,squad.clubChanges),/Other → Arsenal/);
+assert.doesNotMatch(ui.pitchCareerHTML([{...career[0],team:'<test>'}]),/<test>/);
+const cardStart=html.indexOf('function renderH2HCard(');
+vm.runInContext(html.slice(cardStart,html.indexOf('\n}',cardStart)+2),ui);
+const game={homeTeam:{id:b,name:'Other'},awayTeam:{id:a,name:'Arsenal'},homeScore:0,awayScore:2};
+const card=ui.renderH2HCard({h2h:{events:[game,{...game,awayScore:null}]}});
+assert.match(card,/1승 0무 0패/);
+assert.match(card,/최근 상대전적 · 1경기/);
+console.log('Pitch 기록 재집계·중복 방지·홈/원정·교체·출전팀·시즌 선택·API·화면 검증 통과');

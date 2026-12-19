@@ -1,3 +1,4 @@
+import {RECORD_KEY, emptyRecords, recordMatch} from './_records.js';
 // api/_pitch.js — PitchAPI(https://api.pitchapi.dev/v1) 공용 모듈. 엔드포인트가 아니다(_로 시작).
 //
 // 2026-12 Fotmob이 모든 데이터 요청에 Cloudflare Turnstile 토큰을 요구하면서(403 TURNSTILE_SILENT) Fotmob 의존을
@@ -388,14 +389,32 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   const started = _calls;
   const used = () => _calls - started;
   const lists = {};
-  lists[PA.PL] = await leagueList(PA.PL, season, {maxAgeMs: 5 * 60 * 1000});
-  for(const lg of EURO_LEAGUES) lists[lg] = await leagueList(lg, season, {maxAgeMs: 30 * 60 * 1000}).catch(() => []);
-  const [meta0, agg0, shots0] = await kvMGet([META_KEY(season), AGG_KEY(season), SHOTS_KEY(season)]);
+  const historical = season !== currentSeason();
+  const maxAge = historical ? 30 * 86400000 : 0;
+  lists[PA.PL] = await leagueList(PA.PL, season, {maxAgeMs: maxAge || 5 * 60 * 1000});
+  for(const lg of EURO_LEAGUES) lists[lg] = await leagueList(lg, season, {maxAgeMs: maxAge || 30 * 60 * 1000}).catch(() => []);
+  // 읽기 실패를 빈 시즌으로 오인해 기존 합계를 덮어쓰지 않는다.
+  if(!kvReady()) throw new Error('KV 설정 없음');
+  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season)]);
+  if(!Array.isArray(stored) || stored.length !== 4) throw new Error('시즌 기록 조회 실패');
+  const [meta0, agg0, shots0, book0] = stored.map(v => v == null ? null : JSON.parse(v));
+  const book = book0 || emptyRecords();
   const meta = meta0 || {}, agg = agg0 && agg0.v === 1 ? agg0 : emptyAgg(), shots = shots0 || {};
   let metaChanged = false, aggChanged = false, shotsChanged = false;
   const report = {rounds: 0, matches: 0, failed: 0};
   const msWrites = [];   // 경기 요약은 끝에 합계와 같이 파이프라인 한 번으로 쓴다(외부 요청 수 절약)
 
+  // 이관 전 저장한 요약도 처리한다. 이미 합산한 경기에는 원본 API 호출이 필요 없다.
+  const missing = Object.keys(agg.done).filter(id => !book.done[id]);
+  const start = missing.length ? (book.offset || 0) % missing.length : 0;
+  const batch = missing.slice(start).concat(missing.slice(0,start)).slice(0,10);
+  let added = 0;
+  if(batch.length){
+    const old = await kvMGet(batch.map(MS_KEY));
+    for(const ms of old) if(recordMatch(book, ms, PA, roleOfSlot)) added++;
+    // 누락된 요약이 뒤의 경기 처리를 막지 않게 한다.
+    book.offset = start + batch.length - added;
+  }
   // 1) 라운드 — PL 전 경기 + 아스날 유럽대항전
   const needMeta = [...lists[PA.PL], ...EURO_LEAGUES.flatMap(lg => (lists[lg] || []).filter(m => isOurs(m)))]
     .filter(m => !meta[m.id]);
@@ -423,6 +442,7 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
       }
       // 아스날 경기는 영구, 타팀은 400일(다음 시즌이면 진입점이 없다)
       msWrites.push([MS_KEY(m.id), ms, isOurs(m) ? undefined : 400 * 86400]);
+      if(recordMatch(book, ms, PA, roleOfSlot)) added++;
       foldMatch(agg, ms, lg === PA.PL ? Number((meta[m.id] || {}).r) || null : null);
       aggChanged = true;
       report.matches++;
@@ -435,11 +455,19 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     catch(e){ report.failed++; report.lastError = e.message; break; }
   }
   const writes = msWrites.slice();
+  if(added || missing.length > batch.length) writes.push([RECORD_KEY(season), book]);
+  if(historical){
+    const complete = EURO_LEAGUES.every(lg => lists[lg].length) &&
+      needStats.every(({m}) => agg.done[m.id]) && Object.keys(agg.done).every(id => book.done[id]);
+    if(agg.recordsReady !== complete){ agg.recordsReady = complete; aggChanged = true; }
+  }
   if(metaChanged) writes.push([META_KEY(season), meta]);
   if(aggChanged) writes.push([AGG_KEY(season), agg]);
   if(shotsChanged) writes.push([SHOTS_KEY(season), shots]);
   await kvSetMany(writes);
   report.pending = needMeta.filter(m => !meta[m.id]).length + needStats.filter(x => !agg.done[x.m.id]).length;
+  report.records = added;
+  report.pending += missing.length > batch.length ? missing.length - batch.length : 0;
   report.calls = used();
   return report;
 }
@@ -477,7 +505,7 @@ export async function h2hFromLists(homeId, awayId, beforeIso){
   const before = beforeIso ? Date.parse(beforeIso) : Date.now();
   const seen = new Set(), ms = [];
   for(const list of await Promise.all(jobs)) for(const m of list){
-    if(m.st !== 'F' || seen.has(m.id) || Date.parse(m.t) >= before) continue;
+    if(m.st !== 'F' || !Number.isFinite(m.sh) || !Number.isFinite(m.sa) || seen.has(m.id) || !(Date.parse(m.t) < before)) continue;
     if(!((m.h.id === homeId && m.a.id === awayId) || (m.h.id === awayId && m.a.id === homeId))) continue;
     seen.add(m.id); ms.push(m);
   }

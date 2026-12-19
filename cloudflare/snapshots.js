@@ -11,7 +11,7 @@
 // 그래서 하나씩 만들며 외부 요청 수를 세고, BUDGET을 넘으면 남은 건 다음 분으로 넘긴다. 순위표·일정이 먼저,
 // 나머지는 오래된 순서. R2 쓰기·읽기(바인딩)는 이 한도에 안 들어간다.
 
-import {liveScore, syncSeason} from '../arsenal-dashboard/api/_pitch.js';
+import {liveScore, syncSeason, seasonName, seasonStartYear} from '../arsenal-dashboard/api/_pitch.js';
 
 const SEC = 1000;
 // PitchAPI 경기별 기록 쌓기(_pitch.js syncSeason) — 득점 순위·이주의 팀·선수 기록·예상 XI가 이 합계(KV pa:agg)를 읽는다.
@@ -144,6 +144,19 @@ export async function runSnapshots(bucket, call, ctx){
       await put(bucket, 'pa-sync.json', JSON.stringify({at: now, ...rep}));
       done.push('sync(' + rep.matches + '경기·라운드 ' + rep.rounds + '·남음 ' + rep.pending + (rep.lastError ? '·오류 ' + rep.lastError : '') + ')');
     } catch(e){ console.error('[snapshot] PitchAPI 동기화 실패: ' + e.message); }
+  } else if(!syncOld?.pending && !syncOld?.failed){
+    // 직전 시즌은 이번 시즌 동기화가 쉬는 분에만 같은 호출 예산으로 채운다.
+    const season = seasonName(seasonStartYear()-1);
+    const old = await readFile(bucket, 'pa-prev-sync.json');
+    if(old?.season !== season || due(old.at, old.failed ? 3600 : old.pending ? 60 : 86400)){
+      try {
+        const rep = await syncSeason({season, budget:SYNC_PA_BUDGET});
+        await put(bucket, 'pa-prev-sync.json', JSON.stringify({season, at:now, ...rep}));
+      } catch(e){
+        await put(bucket, 'pa-prev-sync.json', JSON.stringify({season, at:now, failed:1}));
+        console.error('[snapshot] 직전 시즌 동기화 실패: ' + e.message);
+      }
+    }
   }
   let homeChanged = false, boardVer, boardsDone = false;   // 랭킹 버전 — 이번 실행에서 처음 필요할 때 한 번만 읽는다
   // 랭킹은 등록이 있을 때만 바뀐다. 버전이 그대로면 다시 읽지 않고(KV 16회 → 1회) 직전 내용에 시각만 새로 찍는다.
