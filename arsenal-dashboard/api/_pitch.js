@@ -65,6 +65,24 @@ export async function paGet(path, {ttlMs = 0, ms = 9000} = {}){
   try { return await p; } finally { _inflight.delete(path); }
 }
 
+// 일정과 공용 점수 파일이 같은 조회를 공유한다. 전체 응답에서 공개할 필드만 고른다.
+export async function liveScore(id){
+  if(!/^m_\w+$/.test(id)) return null;
+  const d = await paGet('/matches/' + id + '/live', {ms: 5000, ttlMs: 15000});
+  if(!d || (d.match_id && d.match_id !== id)) return null;
+  if(d.status === 'not_started') return {id, state: 'pre'};
+  const ended = d.status === 'finished';
+  if(!ended && (d.status !== 'started' || d.live === false || d.age_seconds > 60)) return null;
+  if(!Number.isInteger(d.score_home) || !Number.isInteger(d.score_away)) return null;
+  const c = d.clock || {}, period = String(c.period || d.period || '');
+  const clock = typeof c === 'string' ? c : c.display ||
+    (c.minute == null ? null : String(c.minute) + (c.added ? '+' + c.added : '') + "'");
+  const ht = /^(HT|half[ _-]?time)$/i;
+  const isHT = !ended && (ht.test(period) || ht.test(clock));
+  return {id, state: ended ? 'post' : 'in', home: d.score_home, away: d.score_away,
+    clock: ended ? null : clock, isHT, period: /2H|second/i.test(period) ? 2 : 1};
+}
+
 // ── KV(Upstash REST) ────────────────────────────────────────────────────
 export const kvReady = () => !!(KV_URL && KV_TOKEN);
 async function kvCmd(cmd){
@@ -399,7 +417,7 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
       const ms = await buildMatchSummary(m, lg, {withShots: isOurs(m)});
       if(!ms.ps.length) throw new Error('선수 기록 없음');
       if(ms.shots){
-        for(const s of ms.shots){ if(s.t !== PA.ARSENAL || !s.p) continue; (shots[s.p] = shots[s.p] || []).push({...s, m: m.id, comp: PA_COMP[lg].code, h: m.h.n, a: m.a.n, hid: m.h.id, aid: m.a.id, hs: m.sh, as: m.sa, d: m.t}); }
+        for(const s of ms.shots){ if(s.t !== PA.ARSENAL || !s.p) continue; (shots[s.p] = shots[s.p] || []).push({...s, m: m.id, comp: PA_COMP[lg].code, h: m.h.n, a: m.a.n, hid: m.h.id, aid: m.a.id, hi: m.h.img, ai: m.a.img, hs: m.sh, as: m.sa, d: m.t}); }
         delete ms.shots;
         shotsChanged = true;
       }

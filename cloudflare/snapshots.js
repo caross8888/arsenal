@@ -11,7 +11,7 @@
 // 그래서 하나씩 만들며 외부 요청 수를 세고, BUDGET을 넘으면 남은 건 다음 분으로 넘긴다. 순위표·일정이 먼저,
 // 나머지는 오래된 순서. R2 쓰기·읽기(바인딩)는 이 한도에 안 들어간다.
 
-import {syncSeason} from '../arsenal-dashboard/api/_pitch.js';
+import {liveScore, syncSeason} from '../arsenal-dashboard/api/_pitch.js';
 
 const SEC = 1000;
 // PitchAPI 경기별 기록 쌓기(_pitch.js syncSeason) — 득점 순위·이주의 팀·선수 기록·예상 XI가 이 합계(KV pa:agg)를 읽는다.
@@ -94,12 +94,33 @@ function countFetches(){
   return {used: () => n, restore: () => { globalThis.fetch = outer; }};
 }
 
+// 한 분에 세 번만 공용 점수를 발행한다. 일반 스냅샷 작업과 동시에 실행한다.
+export async function publishLive(bucket, matches){
+  const start = Date.now();
+  const m = matches.find(m => /^m_\w+$/.test(m.id) &&
+    (m.status === 'IN_PLAY' || m.status === 'SCHEDULED') &&
+    start >= Date.parse(m.utcDate) - 60000 && start < Date.parse(m.utcDate) + 3 * 3600000);
+  if(!m) return;
+  for(let i = 0; i < 3; i++){
+    const delay = start + i * 20000 - Date.now();
+    if(delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+    const at = new Date().toISOString();
+    let score;
+    try { score = await liveScore(m.id); }
+    catch(e){ if(e.status === 429) return; continue; }
+    if(!score) continue;
+    await put(bucket, 'live.json', JSON.stringify({at, ...score}));
+    if(score.state === 'post') break;
+  }
+}
+
 // call(name, query) → 핸들러 응답 JSON(200이 아니거나 no-store면 null) — worker.js가 넘겨준다.
-export async function runSnapshots(bucket, call){
+export async function runSnapshots(bucket, call, ctx){
   if(!bucket) return console.error('[snapshot] R2 바인딩(DATA) 없음');
   const now = new Date().toISOString(), done = [], skipped = [];
   const prev = await readFile(bucket, 'home.json');
   const parts = {...((prev && prev.parts) || {})};
+  if(ctx) ctx.waitUntil(publishLive(bucket, parts.fixtures?.data?.matches || []));
   const singles = await Promise.all(SINGLE().map(async f => ({...f, old: await readFile(bucket, f.file)})));
 
   // 메인 항목의 at은 "이 시각에도 이 내용이 맞다", built는 실제로 다시 만든 시각. 보관 시간은 built로 재고,

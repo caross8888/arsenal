@@ -203,12 +203,12 @@ async function previewPlan(bucket){
   } catch(_){ return 'flag'; }   // 일정을 못 읽으면 표시 확인만(GET 1회)
 }
 
-async function runCron(cron, env){
+async function runCron(cron, env, ctx){
   const job = CRONS[cron];
   if(!job) return console.error('알 수 없는 크론', cron);
   patchSelfFetch(env, CRON_HOST);
   process.env.VERCEL_PROJECT_PRODUCTION_URL ||= CRON_HOST;
-  if(job.snapshot) return withUsage('cron:snapshot', () => runSnapshots(env.DATA, callHandler));
+  if(job.snapshot) return withUsage('cron:snapshot', () => runSnapshots(env.DATA, callHandler, ctx));
   let query = job.query;
   if(job.plan){
     const plan = await previewPlan(env.DATA);   // R2만 읽는다(KV 0)
@@ -243,13 +243,9 @@ async function homeFromFile(bucket){
       if(!p || !p.at || now - Date.parse(p.at) >= HOME_FILE_MAX_AGE) return null;
       parts[t] = p.data;
     }
-    // FotMob 일정은 7자리 안팎의 match id를 사용한다. 예전 ESPN 스냅샷은
-    // 9자리 event id를 들고 있어 상세 모달에 넘기면 FotMob matchDetails가
-    // 엉뚱한 경기/빈 응답을 만든다. 오래된 형식은 파일 전체를 사용하지 않고
-    // 핸들러가 최신 FotMob 묶음을 다시 만들게 한다.
-    const fixtureIds = (parts.fixtures && parts.fixtures.matches || [])
-      .map(m => String(m && m.id || '')).filter(Boolean);
-    if(fixtureIds.length && fixtureIds.some(id => !/^\d{6,8}$/.test(id))) return null;
+    // Pitch 일정에는 ESPN 컵 경기도 섞인다. 이전 묶음은 출처로 구분한다.
+    if(parts.fixtures?.source !== 'pitchapi' || !parts.fixtures.matches?.length ||
+       !parts.fixtures.matches.every(m => /^(m_\w+|\d{6,12})$/.test(m?.id))) return null;
     return new Response(JSON.stringify({parts, missing: []}), {headers: {
       'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*',
       'cache-control': 'public, max-age=60', 'x-home-source': 'r2'}});
@@ -339,7 +335,7 @@ async function fotmobDiag(request, env){
 
 export default {
   async scheduled(event, env, ctx){
-    ctx.waitUntil(runCron(event.cron, env));
+    ctx.waitUntil(runCron(event.cron, env, ctx));
   },
   async fetch(request, env, ctx){
     const url = new URL(request.url);
