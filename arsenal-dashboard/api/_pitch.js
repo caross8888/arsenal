@@ -87,6 +87,25 @@ export async function liveScore(id){
     clock: ended ? null : clock, isHT, period: /2H|second/i.test(period) ? 2 : 1};
 }
 
+// 리그 경기 목록(/leagues/{id}/matches)은 경기 중에도 not_started·null 점수로 남아 있다가 끝나야 바뀐다(2026-12-20 실측:
+// 아스날–맨유 하프타임 2-1인데 목록은 not_started). 킥오프 후 3시간 안인데 안 끝난 경기만 /live로 덮어쓴다 —
+// 순위표(실시간 순위)와 라운드 패널(LIVE 표시)이 쓴다. /live는 일반 한도와 별도(분당 60)이고 15초 메모리 캐시.
+export async function withLive(list, {max = 12} = {}){
+  const now = Date.now();
+  const cand = list.filter(m => m.st !== 'F' && Date.parse(m.t) <= now && now - Date.parse(m.t) < 3 * 3600 * 1000).slice(0, max);
+  if(!cand.length) return list;
+  const live = new Map();
+  await Promise.all(cand.map(async m => {
+    const r = await liveScore(m.id).catch(() => null);
+    if(r && r.state !== 'pre') live.set(m.id, r);
+  }));
+  if(!live.size) return list;
+  return list.map(m => {
+    const r = live.get(m.id);
+    return r ? {...m, st: r.state === 'post' ? 'F' : 'L', sh: r.home, sa: r.away, clock: r.clock, isHT: r.isHT} : m;
+  });
+}
+
 // ── KV(Upstash REST) ────────────────────────────────────────────────────
 export const kvReady = () => !!(KV_URL && KV_TOKEN);
 async function kvCmd(cmd){

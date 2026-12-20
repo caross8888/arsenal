@@ -8,7 +8,7 @@ import { applyGlossary } from './_glossary.js';
 import { predictXI, isCupMatch } from './_lineup.js';
 import { PARAMS, POS_LABEL, scoreProbs, blendRatio, decayedForm,
          homeEdgeFrom, restFactor, injuryFactors, lambdasFrom, predictAiKey } from './_predict.js';
-import { PA, PA_COMP, EURO_LEAGUES, liveScore, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
+import { PA, PA_COMP, EURO_LEAGUES, liveScore, withLive, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
          META_KEY, AGG_KEY, MS_KEY, SHOTS_KEY, POS4, posGroupOf, arsenalRosterFromAgg, totwOf, roundsFor,
          syncSeason, metaOf, emptyAgg, roleOfSlot as roleFromSlot, kvSetMany } from './_pitch.js';
 const FPL_URL = 'https://fantasy.premierleague.com/api/bootstrap-static/';
@@ -491,7 +491,8 @@ function tableFromMatches(matches){
   for(const m of matches){
     if(!m.h.id || !m.a.id) continue;
     touch(m.h); touch(m.a);
-    if(m.st !== 'F' || m.sh == null || m.sa == null) continue;
+    // 진행 중 경기도 지금 점수로 넣는다(실시간 순위 — Fotmob 순위표가 그렇게 했다). 점수를 모르면 뺀다.
+    if(m.st === 'N' || m.sh == null || m.sa == null) continue;
     const H = rows[m.h.id], A = rows[m.a.id];
     const res = m.sh > m.sa ? 1 : m.sh < m.sa ? -1 : 0;
     for(const [R, gf, ga, r, side] of [[H, m.sh, m.sa, res, 'home'], [A, m.sa, m.sh, -res, 'away']]){
@@ -504,7 +505,7 @@ function tableFromMatches(matches){
   return Object.values(rows).sort((a, b) => b.pts - a.pts || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf || a.team.n.localeCompare(b.team.n));
 }
 async function computeStandings(){
-  const list = await leagueList(PA.PL);
+  const list = await withLive(await leagueList(PA.PL));
   const zones = await espnZoneByRank();
   return tableFromMatches(list).map((r, i) => ({
     position: i + 1,
@@ -1663,7 +1664,7 @@ export default async function handler(req, res) {
       let allSeasonMatches;
       try {
         const season = currentSeason();
-        const list = (await leagueList(PA.PL, season, {maxAgeMs: 60 * 1000})).slice().sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+        const list = (await withLive(await leagueList(PA.PL, season, {maxAgeMs: 60 * 1000}))).slice().sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
         const meta = (await paKV(META_KEY(season))) || {};
         const rnd = roundsFor(list, meta);
         allSeasonMatches = list.map(m => ({
