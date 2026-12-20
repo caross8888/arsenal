@@ -200,6 +200,21 @@ await h2hFromLists(a,b,'2025-09-03T15:00:00Z',{archive:true});
 assert.equal(archivedCalls,1);
 assert.equal(calls,0);
 const html=readFileSync('arsenal-dashboard/public/index.html','utf8');
+// Pitch의 세로축은 화면 기준 반대이며 골대 방향은 동일하다.
+const heatUi=vm.createContext({PITCH_LEN:105,PITCH_WID:68});
+const heatStart=html.indexOf('function pitchHeatGrid(');
+const heatEnd=html.indexOf('function paintPitchHeatmap(',heatStart);
+assert.ok(heatStart>=0 && heatEnd>heatStart);
+vm.runInContext(html.slice(heatStart,heatEnd),heatUi);
+const grid=heatUi.pitchHeatGrid([
+  {x:105*15.5/16,y:68*0.5/12,count:8},
+  {x:105*0.5/16,y:68*11.5/12,count:2},
+]);
+assert.equal(grid[11*16+15],8);
+assert.equal(grid[0],2);
+assert.equal(heatUi.samplePitchHeat(grid,15.5/16,11.5/12),8);
+assert.equal(heatUi.samplePitchHeat(grid,15/16,11.5/12),4);
+assert.equal(heatUi.samplePitchHeat(grid,0.5,0.5),0);
 const ui=vm.createContext({isArsenalTeam:t=>t.id===a,modalTeamName:t=>t.name});
 for(const name of ['gmEsc','pitchCareerHTML','pmSeasonClubMerged','seasonManagerHTML']){
   const start=html.indexOf('function '+name+'(');
