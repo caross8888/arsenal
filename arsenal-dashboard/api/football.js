@@ -1,3 +1,5 @@
+import {legacyPlayerArchive, playerBio} from './_player_bio.js';
+import {TRAITS_KEY, positionRadar} from './_traits.js';
 import {HEAT_KEY, playerHeatmap} from './_heatmaps.js';
 import {ARTETA_KEY, artetaStats} from './_arteta.js';
 import {RECORD_KEY, careerRows} from './_records.js';
@@ -522,6 +524,7 @@ function mapLiveSquadMember(p){
   const pl = p.pl || {}, eu = p.euro || {};
   const sum = k => (pl[k] || 0) + (eu[k] || 0);
   const rn = (pl.rn || 0) + (eu.rn || 0);
+  const bio = playerBio(p.id);
   return {
     id: p.id, fotmobId: p.id, paId: p.id,
     squadLevel: 'first', squadLevels: ['first'],
@@ -530,7 +533,7 @@ function mapLiveSquadMember(p){
     posGroup: POS4[p.pos] || 'MF',
     position: '', positionLabel: '',
     jersey: p.num ? String(p.num) : '',
-    age: null, height: '', preferredFoot: '', contractEnd: null, marketValue: null,
+    age: bio.age ?? null, height: bio.heightCm ? bio.heightCm + ' cm' : '', preferredFoot: '', contractEnd: null, marketValue: null,
     goals: sum('g'), assists: sum('as'), appearances: sum('app'), starts: sum('st'), minutes: sum('min'),
     yellowCards: sum('yc'), redCards: sum('rc'),
     rating: rn ? Math.round(((pl.rs || 0) + (eu.rs || 0)) / rn * 100) / 100 : null,
@@ -1989,8 +1992,8 @@ export default async function handler(req, res) {
       const pjPromise = fetch(selfOrigin(req) + '/data/players.json', {signal: AbortSignal.timeout(8000)})
         .then(r => { if(!r.ok) throw new Error('players.json 로드 실패'); return r.json(); });
       const [matchRoster, pjData] = await Promise.all([liveFirstTeamPromise, pjPromise.catch(() => ({players:[]}))]);
-      // 경기 명단에 포함된 오닐, 하시, 새먼은 아카데미에 표시한다.
-      const academyPitchIds = new Set(['p_2FEEMn', 'p_1iX1UO', 'p_4NmCnH']);
+      // 경기 명단에 포함된 오닐, 하시, 새먼, 포터는 아카데미에 표시한다.
+      const academyPitchIds = new Set(['p_2FEEMn', 'p_1iX1UO', 'p_4NmCnH', 'p_0N9xIf']);
       const liveFirstTeam = matchRoster.filter(p => !academyPitchIds.has(p.id));
       const nameKey = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
       const firstNames = new Set(liveFirstTeam.map(p => nameKey(p.name)));
@@ -2023,7 +2026,7 @@ export default async function handler(req, res) {
       });
 
       result = {
-        rosterVersion: 2,
+        rosterVersion: 3,
         squad: liveFirstTeamFilled.concat(academyOnly.map(p => {
           const live = liveById[p.id];
           if(live){
@@ -2105,27 +2108,47 @@ export default async function handler(req, res) {
           shotmap: [], heatmap: [], traits: null, career: [], youthCareer: [], changedOther: false, changedTraits: false});
       }
       const seasonName_ = wantPrevSeason ? requestedSeasonName : curName;
-      if(wantPrevSeason && seasonName_ !== prevName) return res.status(404).json({error: '시즌 없음'});
-      const [books, heat] = await Promise.all([recordBooks(), paKV(HEAT_KEY(seasonName_))]);
+      const bio = playerBio(playerId);
+      const archivePromise = legacyPlayerArchive(playerId, curName, kvMGetJSON);
+      if(wantPrevSeason && seasonName_ !== prevName){
+        const archive = await archivePromise;
+        const saved = archive.seasons[seasonName_];
+        if(!saved) return res.status(404).json({error:'시즌 없음'});
+        return res.json({id:playerId, season:seasonName_, src:'archive',
+          competitions:saved.competitions, shotmap:saved.shotmap || [],
+          heatmap:saved.heatmap || [], traits:saved.traits || null, archivedCareer:saved.career || []});
+      }
+      const [books, heat, archive, aggCur, aggPrev, traitBook, cached] = await Promise.all([
+        recordBooks(), paKV(HEAT_KEY(seasonName_)), archivePromise, paKV(AGG_KEY(curName)),
+        paKV(AGG_KEY(prevName)), paKV(TRAITS_KEY(seasonName_)),
+        wantPrevSeason ? kvGetPlayerSeason(playerId, seasonName_) :
+          (!nocache ? kvGetJSON('player:' + playerId) : null),
+      ]);
       const heatmap = playerHeatmap(heat, playerId);
       const career = careerRows(books, playerId);
-      const seasonBooks = books.filter(([,book]) => book?.players?.[playerId]);
-      const hasNewSeason = cached => cached.season !== curName ||
-        seasonBooks.some(([season]) => !cached.seasons?.some(s => s.name === season));
-      if(wantPrevSeason){
-        const cached = await kvGetPlayerSeason(playerId, seasonName_);
-        if(cached && cached.schemaV === PLAYER_SEASON_SCHEMA) return res.json({...cached, career, heatmap});
+      const seasonAgg = wantPrevSeason ? aggPrev : aggCur;
+      const traits = seasonAgg ? positionRadar(seasonAgg, traitBook, playerId) || attackingRadar(seasonAgg, playerId) : null;
+      const available = new Set(Object.keys(archive.seasons));
+      for(const [name, agg] of [[curName,aggCur],[prevName,aggPrev]]){
+        if(agg?.pl?.[playerId] || agg?.euro?.[playerId]) available.add(name);
       }
-      if(!wantPrevSeason && !nocache){
-        const cachedLive = await kvGetJSON('player:' + playerId);
-        if(cachedLive && cachedLive.competitions && cachedLive.schemaV === PLAYER_SEASON_SCHEMA && cachedLive.src === 'pa' && !hasNewSeason(cachedLive)){
-          return res.json(Object.assign({}, cachedLive, {career, heatmap, changedOther: false, changedTraits: false, fromCache: true}));
-        }
+      const seasons = [...available].sort().reverse().slice(0,5)
+        .map(name => ({name, senior:true, youth:false}));
+      if(wantPrevSeason && !seasonAgg?.pl?.[playerId] && !seasonAgg?.euro?.[playerId] && archive.seasons[seasonName_]){
+        const saved = archive.seasons[seasonName_];
+        return res.json({id:playerId, season:seasonName_, src:'archive', seasons,
+          competitions:saved.competitions, shotmap:saved.shotmap || [],
+          heatmap:saved.heatmap || [], traits:saved.traits || null, archivedCareer:saved.career || []});
       }
-      const [aggCur, aggPrev, shotsAll, prof, ucl] = await Promise.all([
-        paKV(AGG_KEY(curName)), paKV(AGG_KEY(prevName)), paKV(SHOTS_KEY(seasonName_)),
-        paGet(`/players/${playerId}`, {ms: 6000, ttlMs: 6 * 3600 * 1000}).catch(() => null),
-        leagueList(PA.UCL, seasonName_, {maxAgeMs: 6 * 3600 * 1000}).catch(() => []),
+      if(cached?.schemaV===PLAYER_SEASON_SCHEMA && cached.src==='pa' && cached.season===seasonName_ && cached.competitions &&
+        ![...available].some(name => !archive.seasons[name] && !cached.seasons?.some(row => row.name===name))){
+        return res.json({...cached, seasons, career, heatmap, traits, preferredFoot:archive.preferredFoot,
+          profile:{...cached.profile,...bio}, changedOther:false, changedTraits:false, fromCache:true});
+      }
+      const [shotsAll, prof, ucl] = await Promise.all([
+        paKV(SHOTS_KEY(seasonName_)),
+        paGet(`/players/${playerId}`, {ms:6000, ttlMs:6*3600000}).catch(() => null),
+        leagueList(PA.UCL, seasonName_, {maxAgeMs:6*3600000}).catch(() => []),
       ]);
       const agg = (wantPrevSeason ? aggPrev : aggCur) || emptyAgg();
       const reg = (aggCur && aggCur.players && aggCur.players[playerId]) || (aggPrev && aggPrev.players && aggPrev.players[playerId]) || {};
@@ -2187,17 +2210,13 @@ export default async function handler(req, res) {
         match: {home: s.h, away: s.a, homeId: s.hid, awayId: s.aid,
           homeCrest: s.hi || crests.get(s.hid), awayCrest: s.ai || crests.get(s.aid), homeScore: s.hs, awayScore: s.as, date: s.d},
       }));
-      // 드롭다운 — 기록이 있는 시즌만(이번·직전)
-      const seasons = [[curName, aggCur], [prevName, aggPrev]]
-        .filter(([, a]) => a && ((a.pl || {})[playerId] || (a.euro || {})[playerId]))
-        .map(([name]) => ({name, senior: true, youth: false}));
       const tm = pl.map(m => (m.h.id === teamId ? m.h : m.a.id === teamId ? m.a : null)).find(Boolean);
       const profile = {
         name: (prof && prof.name) || reg.n || '',
-        age: null,
+        age: bio.age ?? null,
         nationality: (prof && prof.country_code) || '',
         shirtNumber: prof && prof.shirt_number ? Number(prof.shirt_number) || null : (reg.num || null),
-        heightCm: null, marketValue: '',
+        heightCm: bio.heightCm ?? null, marketValue: '',
         position: POS4[posGroupOf(prof && prof.position_id) ?? reg.pos] || '',
         photo: (prof && prof.image_url) || reg.img || null,
         team: teamId ? {id: teamId, name: tm ? tm.n : '', crest: tm ? tm.img : null, color: null} : null,
@@ -2206,8 +2225,8 @@ export default async function handler(req, res) {
       result = {
         id: playerId, src: 'pa', profile,
         season: seasonName_, seasons,
-        preferredFoot: '', contractEnd: null,
-        competitions, shotmap, heatmap, traits: attackingRadar(agg, playerId), youthCareer: [], career,
+        preferredFoot: archive.preferredFoot, contractEnd: null,
+        competitions, shotmap, heatmap, traits, youthCareer: [], career,
       };
       if(!Object.keys(competitions).length && !prof) throw new Error('선수 기록 없음');
       if(!wantPrevSeason){
