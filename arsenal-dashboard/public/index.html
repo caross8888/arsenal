@@ -14908,16 +14908,18 @@ function drawAttackGlyph(ctx, cx, cy, h){
   ctx.restore();
 }
 
-function drawPitchLinesOnCanvas(ctx, W, H){
+function drawHeatPitchGrass(ctx, W, H){
   ctx.fillStyle='#1d5c33';
   ctx.fillRect(0,0,W,H);
   ctx.fillStyle='rgba(255,255,255,0.025)';
   var pitchStripes=7;
-  for(var psi=0;psi<pitchStripes;psi++){
-    if(psi%2===0) continue;
-    ctx.fillRect(W/pitchStripes*psi,0,W/pitchStripes,H);
+  for(var stripe=1;stripe<pitchStripes;stripe+=2){
+    ctx.fillRect(W/pitchStripes*stripe,0,W/pitchStripes,H);
   }
-  var r = heatInnerRect(W, H), cx = r.x + r.w/2;
+}
+
+function drawHeatPitchMarkings(ctx, r){
+  var cx = r.x + r.w/2;
   // 글리프가 들어갈 구멍. 알약 배경이 없으니 라인을 직접 비워서 자리를 만든다 —
   // 가로는 글리프 폭 + 좌우 4px, 세로는 글리프 아래쪽 절반 + 3px. 하프라인까지 끊지 않으면
   // 세로선이 글리프 한가운데를 관통한다.
@@ -14940,19 +14942,86 @@ function drawPitchLinesOnCanvas(ctx, W, H){
   ctx.strokeRect(r.x,by,bw,bh); ctx.strokeRect(r.x+r.w-bw,by,bw,bh);
   var bw2=r.w*0.055, bh2=r.h*0.28, by2=r.y+(r.h-bh2)/2;
   ctx.strokeRect(r.x,by2,bw2,bh2); ctx.strokeRect(r.x+r.w-bw2,by2,bw2,bh2);
-  return r;
 }
 
 function heatmapTitle(points){
   return points[0] && points[0].matches ? '활동 히트맵 · '+points[0].matches+'경기' : '터치 히트맵';
 }
+// PitchAPI의 acting_ltr은 골대 기준 x 방향이 기존 화면과 같다.
+// 터치라인 y 순서는 반대다. 구역을 채우기 전에 뒤집어 기존 화면 방향에 맞춘다.
+function pitchHeatGrid(points){
+  var cols=16, rows=12;
+  var cells=new Float32Array(cols*rows);
+  points.forEach(function(p){
+    if(!Number.isFinite(p.count) || p.count<=0 || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
+    var x=Math.max(0,Math.min(cols-1,Math.floor(p.x/PITCH_LEN*cols)));
+    var y=rows-1-Math.max(0,Math.min(rows-1,Math.floor(p.y/PITCH_WID*rows)));
+    cells[y*cols+x]+=p.count;
+  });
+  return cells;
+}
+
+// 구역 중심 사이의 값을 보간하되, 빈 구역의 밀도를 따로 늘리지 않는다.
+function samplePitchHeat(cells, u, v){
+  var x=Math.max(0,Math.min(15,u*16-0.5));
+  var y=Math.max(0,Math.min(11,v*12-0.5));
+  var x0=Math.floor(x), y0=Math.floor(y);
+  var x1=Math.min(x0+1,15), y1=Math.min(y0+1,11);
+  var top=cells[y0*16+x0]+(cells[y0*16+x1]-cells[y0*16+x0])*(x-x0);
+  var bottom=cells[y1*16+x0]+(cells[y1*16+x1]-cells[y1*16+x0])*(x-x0);
+  return top+(bottom-top)*(y-y0);
+}
+
+function paintPitchHeatmap(ctx, rect, points){
+  var cells=pitchHeatGrid(points), peak=Math.max.apply(null,cells);
+  if(!peak) return;
+  var layer=document.createElement('canvas');
+  layer.width=Math.ceil(rect.w);
+  layer.height=Math.ceil(rect.h);
+  var hctx=layer.getContext('2d'), W=layer.width, H=layer.height;
+  var img=hctx.createImageData(W,H);
+  var palette=[
+    [0,24,71,130,0],
+    [0.12,37,106,207,105],
+    [0.38,21,173,113,171],
+    [0.63,246,211,62,210],
+    [0.83,245,126,44,229],
+    [1,230,48,53,240],
+  ];
+  for(var y=0;y<H;y++){
+    for(var x=0;x<W;x++){
+      var density=samplePitchHeat(cells,(x+0.5)/W,(y+0.5)/H)/peak;
+      if(density<=0) continue;
+      var weight=Math.pow(density,0.8);
+      var k=1;
+      while(k<palette.length-1 && weight>palette[k][0]) k++;
+      var lo=palette[k-1], hi=palette[k];
+      var mix=(Math.min(weight,1)-lo[0])/(hi[0]-lo[0]);
+      var offset=(y*W+x)*4;
+      for(var channel=0;channel<4;channel++){
+        img.data[offset+channel]=lo[channel+1]+(hi[channel+1]-lo[channel+1])*mix;
+      }
+    }
+  }
+  hctx.putImageData(img,0,0);
+  ctx.drawImage(layer,rect.x,rect.y,rect.w,rect.h);
+}
+
 function drawHeatmapCanvas(canvasId, points){
   var canvas=document.getElementById(canvasId);
   if(!canvas) return;
   var W=canvas.width, H=canvas.height;
   var ctx=canvas.getContext('2d');
   ctx.clearRect(0,0,W,H);
-  var rect = drawPitchLinesOnCanvas(ctx, W, H);
+  var rect = heatInnerRect(W,H);
+  drawHeatPitchGrass(ctx,W,H);
+  if(points.some(function(p){return Number.isFinite(p.count);})){
+    paintPitchHeatmap(ctx,rect,points);
+    drawHeatPitchMarkings(ctx,rect);
+    drawAttackGlyph(ctx,rect.x+rect.w/2,rect.y,HEAT_GLYPH_H);
+    return;
+  }
+  drawHeatPitchMarkings(ctx,rect);
 
   // 점마다 부드러운 방사형 그라디언트를 가산 합성해 밀도(alpha)를 누적
   var heat=document.createElement('canvas');
@@ -14964,15 +15033,13 @@ function drawHeatmapCanvas(canvasId, points){
   // 금방 255로 포화돼(=화면 전체가 붉게) 밀도 차이가 안 보이게 된다.
   // 점 개수에 반비례해 점당 알파를 낮춰 포화를 방지한다.
   var perPointAlpha=Math.max(0.02, Math.min(0.12, 60/Math.max(1,points.length)));
-  var maxCount=points.reduce(function(max,p){return Math.max(max,p.count||0);},0);
   points.forEach(function(p){
     // 라인을 안으로 들였으니 점도 같은 사각형에 매핑한다 — 캔버스 전체 기준으로 두면
     // 터치가 터치라인 밖으로 새어 나간다.
     var x=rect.x+Math.min(PITCH_LEN,Math.max(0,p.x||0))/PITCH_LEN*rect.w;
     var y=rect.y+Math.min(PITCH_WID,Math.max(0,p.y||0))/PITCH_WID*rect.h;
     var grad=hctx.createRadialGradient(x,y,0,x,y,radius);
-    var alpha=maxCount ? 0.7*(p.count||0)/maxCount : perPointAlpha;
-    grad.addColorStop(0,'rgba(255,255,255,'+alpha+')');
+    grad.addColorStop(0,'rgba(255,255,255,'+perPointAlpha+')');
     grad.addColorStop(1,'rgba(255,255,255,0)');
     hctx.fillStyle=grad;
     hctx.beginPath();hctx.arc(x,y,radius,0,Math.PI*2);hctx.fill();
