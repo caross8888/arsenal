@@ -1,3 +1,4 @@
+import {TRAITS_KEY, emptyTraitBook, addTraitMatch} from './_traits.js';
 import {HEAT_KEY, emptyHeatmaps, addMatchHeatmaps} from './_heatmaps.js';
 import {ARTETA_KEY, officialResults} from './_arteta.js';
 import {RECORD_KEY, emptyRecords, recordMatch} from './_records.js';
@@ -228,6 +229,7 @@ export function metaOf(info){
 // 라인업의 position_id — 선발은 Fotmob과 같은 포메이션 슬롯 코드(11 GK, 3x 수비, 5x 윙백, 6x~8x 미드, 10x 공격),
 // 교체 명단은 0~3(GK/DF/MF/FW). 숫자 하나로 4갈래를 낸다.
 export function posGroupOf(pid){
+  if(pid == null || pid === '') return null;
   const n = Number(pid);
   if(!Number.isFinite(n)) return null;
   if(n >= 0 && n <= 3) return n;
@@ -410,9 +412,9 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   for(const lg of EURO_LEAGUES) lists[lg] = await leagueList(lg, season, {maxAgeMs: maxAge || 30 * 60 * 1000}).catch(() => []);
   // 읽기 실패를 빈 시즌으로 오인해 기존 합계를 덮어쓰지 않는다.
   if(!kvReady()) throw new Error('KV 설정 없음');
-  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season), HEAT_KEY(season)]);
-  if(!Array.isArray(stored) || stored.length !== 5) throw new Error('시즌 기록 조회 실패');
-  const [meta0, agg0, shots0, book0, heat0] = stored.map(v => v == null ? null : JSON.parse(v));
+  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season), HEAT_KEY(season), TRAITS_KEY(season)]);
+  if(!Array.isArray(stored) || stored.length !== 6) throw new Error('시즌 기록 조회 실패');
+  const [meta0, agg0, shots0, book0, heat0, traits0] = stored.map(v => v == null ? null : JSON.parse(v));
   const book = book0 || emptyRecords();
   const meta = meta0 || {}, agg = agg0 && agg0.v === 1 ? agg0 : emptyAgg(), shots = shots0 || {};
   let metaChanged = false, aggChanged = false, shotsChanged = false;
@@ -483,7 +485,20 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     if(addMatchHeatmaps(heat, m.id, PA_COMP[lg].code, data, PA.ARSENAL)) report.heatmaps++;
     else heat.retry[m.id] = now + 6 * 3600000;
   }
+  const traitBook = traits0 || emptyTraitBook();
+  const traitPending = lists[PA.PL].filter(m => settled(m) && !traitBook.done[m.id] && (traitBook.retry[m.id] || 0)<=now)
+    .sort((a,b) => Number(isOurs(b))-Number(isOurs(a)) || Date.parse(b.t)-Date.parse(a.t));
+  let traitAttempts = 0;
+  report.traitMatches = 0;
+  for(const m of traitPending){
+    if(used()>=budget || traitAttempts>=2) break;
+    traitAttempts++;
+    const data = await paGet(`/matches/${m.id}/advanced/players`, {ms:5000}).catch(() => null);
+    if(addTraitMatch(traitBook,m.id,data)) report.traitMatches++;
+    else traitBook.retry[m.id] = now + 6*3600000;
+  }
   const writes = msWrites.slice();
+  if(traitAttempts) writes.push([TRAITS_KEY(season), traitBook]);
   if(heatAttempts) writes.push([HEAT_KEY(season), heat]);
   if(added || missing.length > batch.length) writes.push([RECORD_KEY(season), book]);
   if(historical){
