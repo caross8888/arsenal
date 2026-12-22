@@ -524,7 +524,7 @@ async function totwTeam(agg, round){
   const meta = (await paKV(META_KEY(currentSeason()))) || {};
   const ids = Object.keys(agg.mx || {}).filter(id => Number((meta[id] || {}).r) === round).sort();
   if(!ids.length) return null;
-  const sig = ids.join(',');
+  const sig = (agg.rv || 0) + ':' + ids.join(',');   // rv: 평점이 뒤늦게 채워지면 오른다
   const hit = _totwMem.get(round);
   if(hit && hit.sig === sig) return hit.team;
   const list = await kvMGetJSON(ids.map(MS_KEY));

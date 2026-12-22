@@ -468,6 +468,39 @@ export function arsenalRosterFromAgg(agg){
     .map(([id, p]) => ({id, ...p, pl: (agg.pl || {})[id] || null, euro: (agg.euro || {})[id] || null}));
 }
 
+// ── 평점 자동 복구 ───────────────────────────────────────────────────────
+// PitchAPI가 2026-12-20부터 선수 평점(rating_title)을 안 준다(지난 경기에서도 사라졌고 안내도 없었다). 평점 없이 합산한
+// 경기 id를 pa:nr:v1:{시즌} = {scan, at, ids: {경기id: 마지막 시도}}에 적어 두고, 3시간마다 한 경기만 /players를 다시
+// 받아 본다(하루 8회). 평점이 있으면 나머지도 이어서 채우고, 없으면 그 자리에서 멈춘다.
+export const NORATE_KEY = season => `pa:nr:v1:${season}`;
+const NORATE_EVERY = 3 * 3600 * 1000;
+const NORATE_BATCH = 4;   // 한 실행에 복구할 최대 경기 수
+const rated = ms => ms.ps.filter(p => p.r != null).length >= 11;
+// 요약·시즌 합계·이주의 팀 후보에 평점만 더한다. 이미 있는 평점은 건드리지 않아 두 번 더해지지 않는다.
+export function applyRatings(agg, ms, rows, round){
+  const got = {};
+  for(const r of Array.isArray(rows) ? rows : []){
+    const v = STAT(r, 'rating_title');
+    if(r.player && v && typeof v.value === 'number') got[r.player.id] = v.value;
+  }
+  if(Object.keys(got).length < 11) return false;
+  const euro = ms.lg !== PA.PL, bucket = (euro ? agg.euro : agg.pl) || {};
+  for(const p of ms.ps){
+    if(p.r != null || got[p.id] == null) continue;
+    p.r = got[p.id];
+    if(euro && p.t !== PA.ARSENAL) continue;
+    const line = bucket[p.id];
+    if(line && p.min > 0){ line.rs += p.r; line.rn++; }
+  }
+  if(!euro && round){
+    const pool = (agg.totwPool = agg.totwPool || {}), ids = new Set(ms.ps.map(p => p.id));
+    pool[round] = (pool[round] || []).filter(p => !ids.has(p.id));
+    addTotw(agg, ms, round);
+  }
+  agg.rv = (agg.rv || 0) + 1;   // 이주의 팀 메모리(football.js totwTeam)를 새로 만들게 한다
+  return true;
+}
+
 // ── 크론: 빠진 경기 정보·요약을 조금씩 채운다 ─────────────────────────────
 // budget: 이번 실행에서 PitchAPI를 부를 최대 횟수. 남은 일 수(pending)를 돌려준다 — 남았으면 크론이 1분 뒤 또 부른다.
 export async function syncSeason({budget = 16, season = currentSeason()} = {}){
@@ -480,9 +513,9 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   for(const lg of EURO_LEAGUES) lists[lg] = await leagueList(lg, season, {maxAgeMs: maxAge || 30 * 60 * 1000}).catch(() => []);
   // 읽기 실패를 빈 시즌으로 오인해 기존 합계를 덮어쓰지 않는다.
   if(!kvReady()) throw new Error('KV 설정 없음');
-  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season), HEAT_KEY(season), TRAITS_KEY(season)]);
-  if(!Array.isArray(stored) || stored.length !== 6) throw new Error('시즌 기록 조회 실패');
-  const [meta0, agg0, shots0, book0, heat0, traits0] = stored.map(v => v == null ? null : JSON.parse(v));
+  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season), HEAT_KEY(season), TRAITS_KEY(season), NORATE_KEY(season)]);
+  if(!Array.isArray(stored) || stored.length !== 7) throw new Error('시즌 기록 조회 실패');
+  const [meta0, agg0, shots0, book0, heat0, traits0, nr0] = stored.map(v => v == null ? null : JSON.parse(v));
   const book = book0 || emptyRecords();
   const meta = meta0 || {}, agg = agg0 && agg0.v === 1 ? agg0 : emptyAgg(), shots = shots0 || {};
   let metaChanged = false, aggChanged = false, shotsChanged = false;
@@ -512,6 +545,8 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   ];
   // 아스날 경기 먼저, 그다음 최근 경기부터 — 처음 채울 때(약 2시간) 1군 명단·선수 상세·예상 XI가 몇 분 안에 뜨게
   needStats.sort((x, y) => (isOurs(y.m) - isOurs(x.m)) || (Date.parse(y.m.t) - Date.parse(x.m.t)));
+  const nr = nr0 || {ids: {}}, recovered = [];
+  let nrChanged = false;
   // 합계가 먼저(화면에 바로 보이는 값), 라운드는 남는 예산으로. 합계엔 라운드가 필요하니 그 경기 정보부터.
   for(const {m, lg} of needStats){
     const need = (meta[m.id] ? 0 : 1) + 3 + (isOurs(m) ? 1 : 0);
@@ -529,6 +564,7 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
       msWrites.push([MS_KEY(m.id), ms, isOurs(m) ? undefined : 400 * 86400]);
       if(recordMatch(book, ms, PA, roleOfSlot)) added++;
       foldMatch(agg, ms, lg === PA.PL ? Number((meta[m.id] || {}).r) || null : null);
+      if(!rated(ms)){ nr.ids[m.id] = now; nrChanged = true; }
       aggChanged = true;
       report.matches++;
     } catch(e){ report.failed++; report.lastError = e.message; break; }
@@ -538,6 +574,30 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     if(used() + 1 > budget) break;
     try { meta[m.id] = metaOf(await paGet(`/matches/${m.id}`)); metaChanged = true; report.rounds++; }
     catch(e){ report.failed++; report.lastError = e.message; break; }
+  }
+  // 평점 복구 — 이 기능 전에 평점 없이 들어간 경기는 처음 한 번 최근 14일 요약에서 찾는다
+  const listed = Object.fromEntries(Object.values(lists).flat().map(m => [m.id, m]));
+  if(!nr.scan && !historical){
+    const ids = Object.keys(agg.done).filter(id => listed[id] && now - Date.parse(listed[id].t) < 14 * 86400000);
+    const old = ids.length ? await kvMGet(ids.map(MS_KEY)) : [];
+    if(old.every(Boolean)){ old.forEach(ms => { if(!rated(ms)) nr.ids[ms.id] = nr.ids[ms.id] || 0; }); nr.scan = 1; nrChanged = true; }
+  }
+  if(Object.keys(nr.ids).length && now - (nr.at || 0) >= NORATE_EVERY){
+    // 가장 오래 전에 시도한 경기부터(한 경기만 계속 비어도 다른 경기가 막히지 않게)
+    const order = Object.keys(nr.ids).sort((a, b) => nr.ids[a] - nr.ids[b] || Date.parse((listed[b] || {}).t || 0) - Date.parse((listed[a] || {}).t || 0));
+    for(const id of order.slice(0, NORATE_BATCH)){
+      if(used() >= budget) break;
+      const rows = await paGet(`/matches/${id}/players`, {ms: 5000}).catch(() => null);
+      const [ms] = rows ? await kvMGet([MS_KEY(id)]) : [];
+      if(!ms || !applyRatings(agg, ms, rows, ms.lg === PA.PL ? Number((meta[id] || {}).r) || null : null)){
+        nr.ids[id] = nr.at = now; nrChanged = true;
+        break;
+      }
+      msWrites.push([MS_KEY(id), ms, ms.h === PA.ARSENAL || ms.a === PA.ARSENAL ? undefined : 400 * 86400]);
+      delete nr.ids[id];
+      recovered.push(id);
+      nrChanged = aggChanged = true;
+    }
   }
   // 선수·팀 기록을 우선 처리한 뒤 남은 예산에서 아스날 경기만 수집한다.
   const heat = heat0 || emptyHeatmaps();
@@ -577,11 +637,16 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   if(metaChanged) writes.push([META_KEY(season), meta]);
   if(aggChanged) writes.push([AGG_KEY(season), agg]);
   if(shotsChanged) writes.push([SHOTS_KEY(season), shots]);
+  if(nrChanged) writes.push([NORATE_KEY(season), nr]);
   await kvSetMany(writes);
+  // 평점 없이 저장된 경기 상세(match.js)는 지워서 다음에 열 때 새로 만들게 한다
+  if(recovered.length) await kvCmd(['DEL', ...recovered.map(id => 'match:' + id)]).catch(() => {});
+  report.ratings = {missing: Object.keys(nr.ids).length, recovered: recovered.length};
   report.pending = needMeta.filter(m => !meta[m.id]).length + needStats.filter(x => !agg.done[x.m.id]).length;
   report.records = added;
   report.pending += missing.length > batch.length ? missing.length - batch.length : 0;
   report.pending += heatPending.length - heatAttempts;
+  if(recovered.length) report.pending += Object.keys(nr.ids).length;   // 돌아왔으면 1분 뒤 바로 이어서
   report.calls = used();
   return report;
 }

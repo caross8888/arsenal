@@ -44,8 +44,24 @@ function isArsenalMatch(data){
 // (데이터센터마다 20초에 한 번만 실제로 돈다). 브라우저는 매번 묻는다.
 const LIVE_TTL = 20 * 1000, LIVE_CC = 'public, max-age=0, s-maxage=20';
 const isLiveData = d => !!d && d.status === 'In Progress';
+// PitchAPI가 평점을 안 준 경기(2026-12-20부터) — 영구 보관하면 평점이 돌아와도 빈 채로 굳는다. 6시간만 보관하고,
+// 크론(_pitch.js syncSeason)이 평점을 되찾으면 KV의 match:{id}를 지운다.
+const UNRATED_SEC = 6 * 60 * 60;
+function missingRatings(d){
+  if(!d || d.source !== 'pitchapi' || !d.players) return false;
+  const all = [...(d.players.home || []), ...(d.players.away || [])];
+  return all.length > 0 && !all.some(p => p.rating != null);
+}
+// 확정 전 종료 경기의 보관 시간 — 갓 끝났으면 10분, 하루 지났는데 평점만 없으면 6시간
+function pendingSec(d){
+  return missingRatings(d) && Date.now() - new Date(d.utcDate).getTime() > 24 * 60 * 60 * 1000 ? UNRATED_SEC : 600;
+}
+function setPending(res, d){
+  const sec = pendingSec(d);
+  res.setHeader('Cache-Control', `public, max-age=${sec}, s-maxage=${sec}`);
+}
 function isSettled(data){
-  if(!data || data.status !== 'Full Time' || !data.utcDate) return false;
+  if(!data || data.status !== 'Full Time' || !data.utcDate || missingRatings(data)) return false;
   return Date.now() - new Date(data.utcDate).getTime() > 24 * 60 * 60 * 1000;
 }
 // 브라우저가 다시 요청조차 안 하게 만드는 헤더 — 불변 데이터에만 쓴다. s-maxage는 가장자리 캐시(cloudflare/worker.js)용 —
@@ -387,7 +403,7 @@ export default async function handler(req, res) {
     // 지난 8경기가 브라우저에 안 남고 방문할 때마다 다시 요청됐다(실측: 새로고침마다 match 8건+).
     const hit = cache[cacheKey].data;
     if (isSettled(hit)) setImmutable(res);
-    else if (hit && hit.status === 'Full Time') res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=600');
+    else if (hit && hit.status === 'Full Time') setPending(res, hit);
     else if (isLiveData(hit)) res.setHeader('Cache-Control', LIVE_CC);
     return res.json(hit);
   }
@@ -401,7 +417,7 @@ export default async function handler(req, res) {
     if (kvHit && !kvStale) {
       cache[cacheKey] = { data: kvHit, ts: Date.now() };
       if (isSettled(kvHit)) setImmutable(res);
-      else if (kvHit.status === 'Full Time') res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=600');
+      else if (kvHit.status === 'Full Time') setPending(res, kvHit);
       return res.json(kvHit);
     }
 
@@ -420,12 +436,12 @@ export default async function handler(req, res) {
           // 시즌까지 다시 열 수 있으니 영구. 타팀 경기는 리더보드 라운드 패널에서만 닿는데
           // 그 패널이 이번 시즌만 보여줘서 다음 시즌이면 진입점이 사라진다 — 1년이면 충분하다.
           await kvSet(`match:${eventId}`, fm,
-            settled ? (isArsenalMatch(fm) ? null : 365 * 24 * 60 * 60) : 60 * 60);
+            settled ? (isArsenalMatch(fm) ? null : 365 * 24 * 60 * 60) : Math.max(60 * 60, pendingSec(fm)));
           // 확정 전(종료 24시간 이내)이라도 스코어는 안 바뀌고 평점만 미세
           // 조정되므로, 브라우저엔 10분짜리 캐시를 준다 — 영구 저장은 막되
           // 다시 열 때 스피너는 안 뜨게.
           if (settled) setImmutable(res);
-          else res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=600');
+          else setPending(res, fm);
         } else if (isLiveData(fm)) res.setHeader('Cache-Control', LIVE_CC);
         return res.json(fm);
       }
