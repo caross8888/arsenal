@@ -3353,7 +3353,9 @@ function matchMetaQS(m){
 }
 function matchDetailUrl(m){
   var slug=COMP_SLUG_MAP[m.competition&&m.competition.short]||'eng.1';
-  return FN+'/match?id='+m.id+'&slug='+slug+'&v=3'+matchMetaQS(m);
+  // v4: 평점이 빠진 채 1년짜리로 굳은 응답(2026-12-20 이후 PitchAPI 경기)만 버린다. 그 전 경기 캐시는 그대로 쓴다.
+  var v=(/^m_/.test(String(m.id))&&Date.parse(m.utcDate)>=Date.UTC(2026,11,20))?4:3;
+  return FN+'/match?id='+m.id+'&slug='+slug+'&v='+v+matchMetaQS(m);
 }
 // 팀 이름은 API마다 다르게 온다 — 일정 카드(Fotmob 팀 일정)는 짧은 표시명
 // ("PSG", "Man City"), 경기 상세(matchDetails)는 정식 이름("Paris Saint-Germain",
