@@ -612,3 +612,44 @@ function isH2HPair(m, homeId, awayId){
   return (m.home?.id === homeId && m.away?.id === awayId) ||
     (m.home?.id === awayId && m.away?.id === homeId);
 }
+
+// ── 득점·도움 순위 실시간 보정 ────────────────────────────────────────────
+// 시즌 합계(agg)는 끝나고 SETTLE_MS 지난 경기만 들어간다. 그 사이 경기의 득점·도움을 임시로 더한다.
+//  - 진행 중(withLive가 'L'로 바꾼 경기): /live의 이벤트(골·PK골, 도움 선수 포함). liveScore와 같은 주소·같은
+//    15초 메모리 캐시라 같은 실행에선 추가 호출이 없다. 자책골·실축 PK는 뺀다.
+//  - 끝났지만 아직 합계 전: /players의 goals·assists(크론이 나중에 합산하는 값과 같다). 10분 메모리 캐시.
+//    끝난 경기의 /live는 이벤트가 비고 /events엔 도움이 없어서 이걸 쓴다.
+// 돌려주는 값: {선수id: {g, as, t, n, img}}. list는 withLive를 거친 PL 목록이어야 한다.
+export async function pendingGoals(list, agg, {maxFinished = 6} = {}){
+  const now = Date.now(), done = (agg && agg.done) || {};
+  const out = {};
+  const add = (id, k, t, n, img) => {
+    if(!id) return;
+    const r = out[id] = out[id] || {g: 0, as: 0, t, n: n || '', img: img || null};
+    r[k]++; if(!r.n && n) r.n = n; if(!r.img && img) r.img = img; if(!r.t && t) r.t = t;
+  };
+  const live = list.filter(m => m.st === 'L');
+  const finished = list.filter(m => m.st === 'F' && !done[m.id] && now - Date.parse(m.t) < 12 * 3600 * 1000).slice(-maxFinished);
+  await Promise.all([
+    ...live.map(async m => {
+      const d = await paGet('/matches/' + m.id + '/live', {ms: 5000, ttlMs: 15000}).catch(() => null);
+      for(const e of (d && d.events) || []){
+        if(!/^(goal|penalty)$/i.test(e.type || '') || /miss|saved/i.test(e.detail || '')) continue;
+        const pid = e.player && e.player.player_id;
+        if(!pid) continue;
+        add(pid, 'g', e.team_id, e.player.name);
+        if(e.assist && e.assist.player_id) add(e.assist.player_id, 'as', e.team_id, e.assist.name);
+      }
+    }),
+    ...finished.map(async m => {
+      const rows = await paGet('/matches/' + m.id + '/players', {ttlMs: 10 * 60 * 1000}).catch(() => null);
+      for(const r of Array.isArray(rows) ? rows : []){
+        const p = r.player || {};
+        const g = num(STAT(r, 'goals')), as = num(STAT(r, 'assists'));
+        for(let i = 0; i < g; i++) add(p.id, 'g', r.team_id, p.name, p.image_url);
+        for(let i = 0; i < as; i++) add(p.id, 'as', r.team_id, p.name, p.image_url);
+      }
+    }),
+  ]);
+  return out;
+}

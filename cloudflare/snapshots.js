@@ -30,9 +30,9 @@ const BUDGET = 30;   // 한 실행에 쓸 외부 요청 상한(한도 50 — 한
 const HOME_PARTS = {
   fixtures:      {live: 60,  idle: 1800},
   standings:     {live: 60,  idle: 3600, pl: true},
-  roundResults:  {live: 300, idle: 3600, pl: true},
+  roundResults:  {live: 60,  idle: 3600, pl: true},
   teamOfTheWeek: {live: 300, idle: 3600, pl: true, after: 24},
-  leaders:       {live: 300, idle: 3600, pl: true, after: 6},
+  leaders:       {live: 60,  idle: 3600, pl: true, after: 6},
   injuries: 300, transfers: 600, squad: 600,
 };
 const WINDOW_BEFORE = 30 * 60 * SEC;

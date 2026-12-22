@@ -8,7 +8,7 @@ import { applyGlossary } from './_glossary.js';
 import { predictXI, isCupMatch } from './_lineup.js';
 import { PARAMS, POS_LABEL, scoreProbs, blendRatio, decayedForm,
          homeEdgeFrom, restFactor, injuryFactors, lambdasFrom, predictAiKey } from './_predict.js';
-import { PA, PA_COMP, EURO_LEAGUES, liveScore, withLive, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
+import { PA, PA_COMP, EURO_LEAGUES, liveScore, withLive, pendingGoals, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
          META_KEY, AGG_KEY, MS_KEY, SHOTS_KEY, POS4, posGroupOf, arsenalRosterFromAgg, totwOf, roundsFor,
          syncSeason, metaOf, emptyAgg, roleOfSlot as roleFromSlot, kvSetMany } from './_pitch.js';
 const FPL_URL = 'https://fantasy.premierleague.com/api/bootstrap-static/';
@@ -1835,25 +1835,31 @@ export default async function handler(req, res) {
       // 합계가 아직 없으면(크론 시작 직전) 직전에 성공한 응답을 쓰고, 화면은 R2 파일이 먼저다.
       try {
         const season = currentSeason();
-        const [agg, list] = await Promise.all([paKV(AGG_KEY(season)), leagueList(PA.PL, season).catch(() => [])]);
+        const [agg, list0] = await Promise.all([paKV(AGG_KEY(season)), leagueList(PA.PL, season).catch(() => [])]);
         const rows = Object.entries((agg && agg.pl) || {});
         if(!rows.length) throw new Error('시즌 합계 없음');
+        // 득점·도움은 진행 중·합계 전 경기분을 더한다(pendingGoals). 실패하면 합계만.
+        const list = await withLive(list0).catch(() => list0);
+        const pend = await pendingGoals(list, agg).catch(() => ({}));
+        const gaRows = Object.entries({...Object.fromEntries(rows), ...Object.fromEntries(Object.keys(pend).filter(id => !(agg.pl || {})[id]).map(id => [id, {t: pend[id].t, g: 0, as: 0}]))})
+          .map(([id, s]) => pend[id] ? [id, {...s, g: (s.g || 0) + pend[id].g, as: (s.as || 0) + pend[id].as, _live: 1}] : [id, s]);
         const teams = {};
         list.forEach(m => { teams[m.h.id] = m.h; teams[m.a.id] = m.a; });
         const players = agg.players || {};
         const maxRn = Math.max(1, ...rows.map(([, s]) => s.rn));
         const mapRow = (id, s, value) => {
-          const p = players[id] || {}, t = teams[s.t] || {};
+          const p = players[id] || pend[id] || {}, t = teams[s.t] || {};
           return {
             id, name: p.n || '', fullName: p.n || '',
             team: {name: t.n || '', shortName: t.n || '', id: s.t, crest: t.img || null},
             photo: p.img || null,
+            ...(s._live ? {live: true} : {}),
             position: p.pos === 0 ? 'GK' : '',
             isArsenal: s.t === ARSENAL_TEAM_ID,
             value,
           };
         };
-        const top = (val, {filter = () => true, decimals = 0, n = 10} = {}) => rows
+        const top = (val, {filter = () => true, decimals = 0, n = 10, from = rows} = {}) => from
           .filter(([, s]) => filter(s))
           .map(([id, s]) => [id, s, val(s)])
           .filter(([, , v]) => v != null && v > 0)
@@ -1861,8 +1867,8 @@ export default async function handler(req, res) {
           .slice(0, n)
           .map(([id, s, v]) => mapRow(id, s, decimals ? Number(v).toFixed(decimals) : Math.round(v)));
         result = {
-          goals:       top(s => s.g),
-          assists:     top(s => s.as),
+          goals:       top(s => s.g, {from: gaRows}),
+          assists:     top(s => s.as, {from: gaRows}),
           cleanSheets: top(s => s.cs),
           rating:      top(s => s.rn ? s.rs / s.rn : null, {filter: s => s.rn >= Math.max(3, Math.floor(maxRn * 0.4)), decimals: 2}),
           xg:          top(s => s.xg, {decimals: 1}),
