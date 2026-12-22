@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import vm from 'node:vm';
-import {liveScore, PA} from '../arsenal-dashboard/api/_pitch.js';
+import {liveScore, totwFromSummaries, PA} from '../arsenal-dashboard/api/_pitch.js';
 import {attackingRadar} from '../arsenal-dashboard/api/football.js';
 import {publishLive} from '../cloudflare/snapshots.js';
 
@@ -118,4 +118,20 @@ try {
   assert.match(result,/합계 2경기/);
   assert.match(result,/새 방식: +선발 일치 11.00/);
 } finally { rmSync(dir,{recursive:true,force:true}); }
-console.log('Pitch 라이브, 홈 캐시, 엠블럼, 공격 레이더, XI 모의 검증 통과');
+// 이주의 팀 — 실제로 뛴 자리에만 들어가고, 평점 합이 큰 포메이션을 고른다
+{
+  let n=0;
+  const P=(slot,r,y=0.5,o={})=>({id:'p_'+(++n),n:'P'+n,t:'t_x',st:1,min:90,slot,r,y,g:0,as:0,...o});
+  const base=[P(11,7),P(32,7,.88),P(34,7,.63),P(36,7,.38),P(38,7,.13),P(64,7,.69),P(66,7,.32),P(83,7,.84),P(87,7,.16)];
+  const cbs=[P(35,9.5),P(35,9.4)];
+  const a=totwFromSummaries([{ps:[...base,...cbs,P(85,9),P(115,8)]}]);
+  assert.equal(a.formation,'4-2-3-1');
+  assert.equal(a.players.length,11);
+  assert.deepEqual(a.players.filter(p=>p.role==='CB').map(p=>p.rating),[9.5,9.4]);
+  assert.ok(a.players.find(p=>p.role==='RB').x<a.players.find(p=>p.role==='LB').x);   // 화면은 left=1-x
+  const b=totwFromSummaries([{ps:[...base,...cbs,P(115,9),P(115,8.8),P(85,7),P(115,10,.5,{min:30})]},null]);
+  assert.equal(b.formation,'4-4-2');
+  assert.ok(!b.players.some(p=>p.rating===10));   // 60분 미만 제외
+  assert.equal(totwFromSummaries([{ps:base}]),null);
+}
+console.log('Pitch 라이브, 홈 캐시, 엠블럼, 공격 레이더, XI, 이주의 팀 모의 검증 통과');

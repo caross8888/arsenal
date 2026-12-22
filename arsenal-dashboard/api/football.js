@@ -8,7 +8,7 @@ import { applyGlossary } from './_glossary.js';
 import { predictXI, isCupMatch } from './_lineup.js';
 import { PARAMS, POS_LABEL, scoreProbs, blendRatio, decayedForm,
          homeEdgeFrom, restFactor, injuryFactors, lambdasFrom, predictAiKey } from './_predict.js';
-import { PA, PA_COMP, EURO_LEAGUES, liveScore, withLive, pendingGoals, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
+import { PA, PA_COMP, EURO_LEAGUES, liveScore, withLive, pendingGoals, totwFromSummaries, paGet, leagueList, isOurs, seasonStartYear, seasonName, currentSeason,
          META_KEY, AGG_KEY, MS_KEY, SHOTS_KEY, POS4, posGroupOf, arsenalRosterFromAgg, totwOf, roundsFor,
          syncSeason, metaOf, emptyAgg, roleOfSlot as roleFromSlot, kvSetMany } from './_pitch.js';
 const FPL_URL = 'https://fantasy.premierleague.com/api/bootstrap-static/';
@@ -516,6 +516,21 @@ async function computeStandings(){
     zoneColor: standingsZoneColor(zones[i + 1]),
     zoneLabel: zones[i + 1] || null,
   }));
+}
+
+// 이주의 팀 — 합계에 들어간 그 라운드 PL 경기의 요약을 한 번에 읽는다. 경기가 더해질 때만 다시 읽는다.
+const _totwMem = new Map();
+async function totwTeam(agg, round){
+  const meta = (await paKV(META_KEY(currentSeason()))) || {};
+  const ids = Object.keys(agg.mx || {}).filter(id => Number((meta[id] || {}).r) === round).sort();
+  if(!ids.length) return null;
+  const sig = ids.join(',');
+  const hit = _totwMem.get(round);
+  if(hit && hit.sig === sig) return hit.team;
+  const list = await kvMGetJSON(ids.map(MS_KEY));
+  const team = totwFromSummaries(list);
+  if(team && list.every(Boolean)) _totwMem.set(round, {sig, team});
+  return team;
 }
 
 // ── 1군 명단 — 이번 시즌 경기 라인업(크론 합계)에서 아스날로 든 선수 ─────────
@@ -1644,8 +1659,9 @@ export default async function handler(req, res) {
       return res.json(payload);
 
     } else if(type === 'teamOfTheWeek'){
-      // 선수 순위 우측 패널용 "이주의 팀" — Fotmob의 자체 선정 대신, 크론이 쌓은 라운드별 평점(pa:agg totwPool)으로
-      // 4-3-3을 뽑는다(_pitch.js totwOf). 크론 합계가 아직 없으면 실패 → 화면·R2는 직전 값을 쓴다.
+      // 선수 순위 우측 패널용 "이주의 팀" — Fotmob의 자체 선정 대신, 그 라운드 경기 요약(pa:ms, MGET 1회)의 평점·실제
+      // 포지션으로 포메이션까지 고른다(_pitch.js totwFromSummaries). 요약을 못 읽으면 합계의 4-3-3(totwOf).
+      // 크론 합계가 아직 없으면 실패 → 화면·R2는 직전 값을 쓴다.
       const agg = await paKV(AGG_KEY(currentSeason()));
       const rounds = Object.entries((agg && agg.totwPool) || {}).filter(([, l]) => l.length >= 8).map(([r]) => Number(r)).filter(Boolean);
       if(!rounds.length) throw new Error('이주의 팀 집계 없음');
@@ -1654,8 +1670,9 @@ export default async function handler(req, res) {
       const pl = await leagueList(PA.PL).catch(() => []);
       const crest = {};
       pl.forEach(m => { crest[m.h.id] = m.h.img; crest[m.a.id] = m.a.img; });
-      const players = totwOf(agg, requestedRound).map(p => ({...p, teamCrest: crest[p.teamId] || null}));
-      return res.json({ round: requestedRound, maxRound, minRound, players });
+      const team = await totwTeam(agg, requestedRound).catch(() => null);
+      const players = (team ? team.players : totwOf(agg, requestedRound)).map(p => ({...p, teamCrest: crest[p.teamId] || null}));
+      return res.json({ round: requestedRound, maxRound, minRound, formation: team ? team.formation : '4-3-3', players });
 
     } else if(type === 'roundResults'){
       // 순위표 옆 "라운드별 EPL 전체 결과" 패널 — PitchAPI PL 목록 + 라운드 번호(경기 정보 round_name을 크론이

@@ -407,6 +407,55 @@ export function totwOf(agg, round){
   }
   return out;
 }
+// 이주의 팀(포메이션 가변) — 라운드 경기 요약(pa:ms)의 선발 슬롯으로 세부 포지션·좌우를 나눠, 아래 포메이션 중
+// 평점 합이 가장 높은 11명을 고른다. 선수는 실제로 뛴 자리에만 들어간다(센터백 넷으로 백4를 채우지 않는다).
+// 슬롯 좌우: 끝자리가 작을수록 오른쪽(32 라이트백 ↔ 38 레프트백). 근거는 이번 시즌 160경기 라인업 좌표 실측.
+const TOTW_ROLE = {11: 'GK', 33: 'CB', 34: 'CB', 35: 'CB', 36: 'CB', 37: 'CB',
+  32: 'RB', 51: 'RB', 62: 'RB', 71: 'RB', 38: 'LB', 59: 'LB', 68: 'LB', 79: 'LB',
+  63: 'CM', 64: 'CM', 65: 'CM', 66: 'CM', 67: 'CM', 73: 'CM', 74: 'CM', 75: 'CM', 76: 'CM', 77: 'CM',
+  84: 'AM', 85: 'AM', 86: 'AM', 72: 'RW', 82: 'RW', 83: 'RW', 103: 'RW', 78: 'LW', 87: 'LW', 88: 'LW', 107: 'LW',
+  102: 'RW', 108: 'LW', 104: 'ST', 105: 'ST', 106: 'ST', 115: 'ST'};
+// 줄마다 [세로 위치, 왼쪽→오른쪽 자리]. 평점 합이 같으면 앞에 적은 포메이션.
+const B4 = [0.28, ['LB', 'CB', 'CB', 'RB']], B3 = [0.26, ['CB', 'CB', 'CB']];
+const TOTW_FORMATIONS = {
+  '4-2-3-1': [B4, [0.46, ['CM', 'CM']], [0.65, ['LW', 'AM', 'RW']], [0.84, ['ST']]],
+  '4-3-3':   [B4, [0.54, ['CM', 'CM', 'CM']], [0.8, ['LW', 'ST', 'RW']]],
+  '4-4-2':   [B4, [0.55, ['LW', 'CM', 'CM', 'RW']], [0.82, ['ST', 'ST']]],
+  '4-3-1-2': [B4, [0.46, ['CM', 'CM', 'CM']], [0.65, ['AM']], [0.84, ['ST', 'ST']]],
+  '3-4-2-1': [B3, [0.46, ['LB', 'CM', 'CM', 'RB']], [0.66, ['AM', 'AM']], [0.84, ['ST']]],
+  '3-4-3':   [B3, [0.52, ['LB', 'CM', 'CM', 'RB']], [0.8, ['LW', 'ST', 'RW']]],
+  '3-5-2':   [B3, [0.52, ['LB', 'CM', 'CM', 'CM', 'RB']], [0.82, ['ST', 'ST']]],
+};
+export function totwFromSummaries(list){
+  const by = {};
+  for(const ms of list) for(const p of (ms && ms.ps) || []){
+    const role = p.st && p.r != null && p.min >= 60 ? TOTW_ROLE[p.slot] : null;
+    if(role) (by[role] = by[role] || []).push(p);
+  }
+  for(const l of Object.values(by)) l.sort((a, b) => b.r - a.r || (b.g + b.as) - (a.g + a.as) || (a.id < b.id ? -1 : 1));
+  let best = null;
+  for(const [formation, lines] of Object.entries(TOTW_FORMATIONS)){
+    const need = {};
+    for(const role of ['GK', ...lines.flatMap(l => l[1])]) need[role] = (need[role] || 0) + 1;
+    if(Object.entries(need).some(([role, n]) => (by[role] || []).length < n)) continue;
+    const sum = Object.entries(need).reduce((t, [role, n]) => t + by[role].slice(0, n).reduce((x, p) => x + p.r, 0), 0);
+    if(!best || sum > best.sum + 1e-9) best = {formation, lines, need, sum};
+  }
+  if(!best) return null;
+  // 같은 역할이 여럿이면 실제로 뛴 쪽(좌표 y가 클수록 오른쪽)에 맞춰 왼쪽부터 놓는다
+  const picks = {};
+  for(const [role, n] of Object.entries(best.need)) picks[role] = by[role].slice(0, n).sort((a, b) => (a.y ?? 0.5) - (b.y ?? 0.5));
+  const top = Math.max(...Object.values(picks).flat().map(p => p.r));
+  const players = [];
+  for(const [y, roles] of [[0.08, ['GK']], ...best.lines]) roles.forEach((role, i) => {
+    const p = picks[role].shift(), n = roles.length;
+    const gap = n >= 5 ? 0.2 : n === 4 ? 0.25 : n === 3 ? 0.3 : 0.34;
+    // 화면은 left = 1 - x로 그린다(옛 Fotmob 좌표계) — x가 작을수록 오른쪽
+    players.push({id: p.id, name: p.n, rating: Math.round(p.r * 100) / 100, isTop: p.r === top, teamId: p.t, photo: p.img,
+      role, x: Math.round((0.5 - (i - (n - 1) / 2) * gap) * 1000) / 1000, y});
+  });
+  return {formation: best.formation, players};
+}
 export const emptyAgg = () => ({v: 1, done: {}, mx: {}, pl: {}, euro: {}, teams: {}, players: {}, totwPool: {}});
 
 // 끝난 지 이만큼 지난 경기만 합계에 넣는다 — 종료 직후엔 평점·스탯이 아직 바뀐다.
