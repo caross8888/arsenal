@@ -1,7 +1,8 @@
 import {TRAITS_KEY, emptyTraitBook, addTraitMatch} from './_traits.js';
+import { ownRatings } from './_rating.js';
 import {HEAT_KEY, emptyHeatmaps, addMatchHeatmaps} from './_heatmaps.js';
 import {ARTETA_KEY, officialResults} from './_arteta.js';
-import {RECORD_KEY, emptyRecords, recordMatch} from './_records.js';
+import {RECORD_KEY, emptyRecords, recordMatch, fixMinutes} from './_records.js';
 // api/_pitch.js — PitchAPI(https://api.pitchapi.dev/v1) 공용 모듈. 엔드포인트가 아니다(_로 시작).
 //
 // 2026-12 Fotmob이 모든 데이터 요청에 Cloudflare Turnstile 토큰을 요구하면서(403 TURNSTILE_SILENT) Fotmob 의존을
@@ -278,6 +279,27 @@ const STAT = (p, key) => {
   return null;
 };
 const num = s => (s && typeof s.value === 'number') ? s.value : 0;
+// 경기 요약에서 자체 평점(_rating.js)에 필요한 선수별 맥락
+const whoOf = ms => {
+  const by = new Map(ms.ps.map(p => [p.id, p]));
+  return id => { const p = by.get(id); return p && {...p, gf: p.t === ms.h ? ms.sh : ms.sa, ga: p.t === ms.h ? ms.sa : ms.sh}; };
+};
+// 원본에 출전 시간이 통째로 빠진 경기(2026-12-21 첼시–빌라 실측)용 — 선발·교체·퇴장 시각으로 낸 근사값
+function minutesFromEvents(lineup, events){
+  const out = {}, clamp = v => Math.min(90, Math.max(1, v));
+  for(const [id, p] of Object.entries(lineup)) if(p.s) out[id] = 90;
+  const from = {};
+  for(const e of events){
+    const id = e.player && e.player.id, at = Number(e.minute);
+    if(!id || !Number.isFinite(at)) continue;
+    if(e.event_type === 'substitution'){
+      if(out[id]) out[id] = clamp(at - (from[id] || 0));
+      const on = e.sub_in_player && e.sub_in_player.id;
+      if(on){ from[on] = at; out[on] = clamp(90 - at); }
+    } else if(/red/i.test(e.event_type) && out[id]) out[id] = clamp(at - (from[id] || 0));
+  }
+  return out;
+}
 // 선수 줄 + 라인업 + 이벤트(카드·교체) → 작게. withShots면 슈팅(아스날 경기만 — 선수 상세 슈팅맵)도 받는다.
 export async function buildMatchSummary(m, league, {withShots = false} = {}){
   const id = m.id;
@@ -325,6 +347,15 @@ export async function buildMatchSummary(m, league, {withShots = false} = {}){
   }).filter(p => p.id);   // 안 뛴 교체 선수(min 0)도 명단용으로 남긴다 — 합계엔 안 들어간다(addLine)
   const out = {id, lg: league, at: m.t, h: m.h.id, a: m.a.id, hn: m.h.n, an: m.a.n, sh: m.sh, sa: m.sa,
     ps, lu: sideLu, v: 1};
+  if(ps.length && !ps.some(p => p.min > 0)){
+    const mins = minutesFromEvents(lineup, (ev && ev.events) || []);
+    for(const p of ps) p.min = mins[p.id] || 0;
+  }
+  // 평점이 안 오면(2026-12-20부터) 자체 평점으로 채우고 own을 남긴다
+  if(!ps.some(p => p.r != null)){
+    const own = ownRatings(pl, whoOf(out));
+    for(const p of ps) if(own[p.id] != null){ p.r = own[p.id]; out.own = 1; }
+  }
   if(withShots && sh){
     out.shots = [];
     for(const per of (sh.periods || [])) for(const s of (per.shots || [])){
@@ -353,6 +384,33 @@ function addLine(bucket, p, ms){
   // 클린시트: 골키퍼가 60분 이상 뛰고 그 사이 실점 0(Fotmob 기준과 같다)
   if(p.gk && p.min >= 60 && p.gc === 0) r.cs++;
   r.t = p.t;
+}
+// 이미 합산한 경기의 요약을 고친 것으로 바꾼다 — 옛 줄을 빼고 새 줄을 더한다
+export function refoldMatch(agg, old, ms, round){
+  const euro = ms.lg !== PA.PL, bucket = euro ? (agg.euro = agg.euro || {}) : agg.pl;
+  const counted = p => (p.min > 0 || p.st) && (!euro || p.t === PA.ARSENAL);
+  for(const p of old.ps){
+    const r = counted(p) && bucket[p.id];
+    if(!r) continue;
+    const one = {}, team = r.t; addLine(one, p, old);
+    for(const [k, v] of Object.entries(one[p.id])) if(typeof v === 'number') r[k] -= v;
+    r.t = team;
+  }
+  for(const p of ms.ps){
+    if(!counted(p)) continue;
+    const team = bucket[p.id] && bucket[p.id].t;
+    addLine(bucket, p, ms);
+    if(team) bucket[p.id].t = team;
+    const pr = agg.players[p.id];
+    if(pr && (!pr.play || pr.play < ms.at)) pr.play = ms.at;
+  }
+  if(!euro && round) refreshTotw(agg, ms, round);
+}
+function refreshTotw(agg, ms, round){
+  const pool = (agg.totwPool = agg.totwPool || {}), ids = new Set(ms.ps.map(p => p.id));
+  pool[round] = (pool[round] || []).filter(p => !ids.has(p.id));
+  addTotw(agg, ms, round);
+  agg.rv = (agg.rv || 0) + 1;   // 이주의 팀 메모리(football.js totwTeam)를 새로 만들게 한다
 }
 export function foldMatch(agg, ms, round){
   if(agg.done[ms.id]) return;
@@ -468,22 +526,25 @@ export function arsenalRosterFromAgg(agg){
     .map(([id, p]) => ({id, ...p, pl: (agg.pl || {})[id] || null, euro: (agg.euro || {})[id] || null}));
 }
 
-// ── 평점 자동 복구 ───────────────────────────────────────────────────────
-// PitchAPI가 2026-12-20부터 선수 평점(rating_title)을 안 준다(지난 경기에서도 사라졌고 안내도 없었다). 평점 없이 합산한
-// 경기 id를 pa:nr:v1:{시즌} = {scan, at, ids: {경기id: 마지막 시도}}에 적어 두고, 3시간마다 한 경기만 /players를 다시
-// 받아 본다(하루 8회). 평점이 있으면 나머지도 이어서 채우고, 없으면 그 자리에서 멈춘다.
-export const NORATE_KEY = season => `pa:nr:v1:${season}`;
+// ── 평점 없이 합산된 경기 채우기 ─────────────────────────────────────────
+// PitchAPI가 2026-12-20에 선수 평점(rating_title)을 모든 요금제에서 없앴다(지난 경기 포함, 운영사 확인). 새 경기는
+// buildMatchSummary가 자체 평점(_rating.js)을 넣는다. 자체 평점도 못 낸 경기(선수 기록이 덜 온 경우)와 이 기능 전에
+// 평점 없이 들어간 경기만 pa:nr:v2:{시즌} = {scan, at, ids: {경기id: 마지막 시도}}에 적어 두고 /players를 다시 받아
+// 채운다. 못 채우면 3시간 뒤 다른 경기부터. 목록이 비면 호출이 없다.
+export const NORATE_KEY = season => `pa:nr:v2:${season}`;
 const NORATE_EVERY = 3 * 3600 * 1000;
 const NORATE_BATCH = 4;   // 한 실행에 복구할 최대 경기 수
 const rated = ms => ms.ps.filter(p => p.r != null).length >= 11;
 // 요약·시즌 합계·이주의 팀 후보에 평점만 더한다. 이미 있는 평점은 건드리지 않아 두 번 더해지지 않는다.
 export function applyRatings(agg, ms, rows, round){
-  const got = {};
+  let got = {}, own = false;
   for(const r of Array.isArray(rows) ? rows : []){
     const v = STAT(r, 'rating_title');
     if(r.player && v && typeof v.value === 'number') got[r.player.id] = v.value;
   }
+  if(Object.keys(got).length < 11){ got = ownRatings(rows, whoOf(ms)); own = true; }
   if(Object.keys(got).length < 11) return false;
+  if(own) ms.own = 1;
   const euro = ms.lg !== PA.PL, bucket = (euro ? agg.euro : agg.pl) || {};
   for(const p of ms.ps){
     if(p.r != null || got[p.id] == null) continue;
@@ -492,12 +553,7 @@ export function applyRatings(agg, ms, rows, round){
     const line = bucket[p.id];
     if(line && p.min > 0){ line.rs += p.r; line.rn++; }
   }
-  if(!euro && round){
-    const pool = (agg.totwPool = agg.totwPool || {}), ids = new Set(ms.ps.map(p => p.id));
-    pool[round] = (pool[round] || []).filter(p => !ids.has(p.id));
-    addTotw(agg, ms, round);
-  }
-  agg.rv = (agg.rv || 0) + 1;   // 이주의 팀 메모리(football.js totwTeam)를 새로 만들게 한다
+  if(!euro && round) refreshTotw(agg, ms, round);
   return true;
 }
 
@@ -586,18 +642,23 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     // 가장 오래 전에 시도한 경기부터(한 경기만 계속 비어도 다른 경기가 막히지 않게)
     const order = Object.keys(nr.ids).sort((a, b) => nr.ids[a] - nr.ids[b] || Date.parse((listed[b] || {}).t || 0) - Date.parse((listed[a] || {}).t || 0));
     for(const id of order.slice(0, NORATE_BATCH)){
-      if(used() >= budget) break;
+      if(used() + 4 > budget) break;
       const rows = await paGet(`/matches/${id}/players`, {ms: 5000}).catch(() => null);
-      const [ms] = rows ? await kvMGet([MS_KEY(id)]) : [];
-      if(!ms || !applyRatings(agg, ms, rows, ms.lg === PA.PL ? Number((meta[id] || {}).r) || null : null)){
-        nr.ids[id] = nr.at = now; nrChanged = true;
-        break;
+      let [ms] = rows ? await kvMGet([MS_KEY(id)]) : [];
+      const round = ms && ms.lg === PA.PL ? Number((meta[id] || {}).r) || null : null;
+      let ok = false;
+      if(ms && ms.ps.some(p => p.min > 0)) ok = applyRatings(agg, ms, rows, round);
+      else if(ms && listed[id]){   // 출전 시간까지 빠진 경기는 요약을 다시 만들어 합계를 바꿔 넣는다
+        const fresh = await buildMatchSummary(listed[id], ms.lg).catch(() => null);
+        if(fresh && rated(fresh)){ refoldMatch(agg, ms, fresh, round); if(fixMinutes(book, fresh, PA, roleOfSlot)) added++; ms = fresh; ok = true; }
       }
+      if(!ok){ nr.ids[id] = now; nrChanged = true; continue; }   // 다음 경기는 계속 해 본다
       msWrites.push([MS_KEY(id), ms, ms.h === PA.ARSENAL || ms.a === PA.ARSENAL ? undefined : 400 * 86400]);
       delete nr.ids[id];
       recovered.push(id);
       nrChanged = aggChanged = true;
     }
+    if(!recovered.length){ nr.at = now; nrChanged = true; }   // 하나도 못 채웠으면 3시간 쉰다
   }
   // 선수·팀 기록을 우선 처리한 뒤 남은 예산에서 아스날 경기만 수집한다.
   const heat = heat0 || emptyHeatmaps();
@@ -646,7 +707,7 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   report.records = added;
   report.pending += missing.length > batch.length ? missing.length - batch.length : 0;
   report.pending += heatPending.length - heatAttempts;
-  if(recovered.length) report.pending += Object.keys(nr.ids).length;   // 돌아왔으면 1분 뒤 바로 이어서
+  if(recovered.length) report.pending += Object.keys(nr.ids).length;   // 채워지는 중이면 1분 뒤 바로 이어서
   report.calls = used();
   return report;
 }

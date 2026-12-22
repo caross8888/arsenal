@@ -29,13 +29,13 @@ globalThis.fetch=async(url,opts)=>{
   return Response.json({result:cmd[0]==='MGET'?cmd.slice(1).map(get):cmd[0]==='GET'?get(cmd[1]):'OK'});
 };
 const real=Date.now; let skip=0; Date.now=()=>real()+skip;
-// 처음 한 번: 최근 14일의 평점 없는 두 경기만 찾고, 한 경기만 확인한다
+// 처음 한 번: 최근 14일의 평점 없는 두 경기만 찾아 확인한다(한 경기가 막혀도 다음 경기로)
 let rep=await syncSeason({budget:8});
 assert.deepEqual(Object.keys(db.get(NORATE_KEY(season)).ids).sort(),['m_1','m_2']);
-assert.deepEqual(tries,['m_1']); assert.deepEqual(rep.ratings,{missing:2,recovered:0});
-// 3시간 안에는 다시 묻지 않고, 지나면 다른 경기부터
-await syncSeason({budget:8}); assert.equal(tries.length,1);
-skip+=3*3600e3+1000; await syncSeason({budget:8}); assert.deepEqual(tries,['m_1','m_2']);
+assert.deepEqual(tries,['m_1','m_2']); assert.deepEqual(rep.ratings,{missing:2,recovered:0});
+// 3시간 안에는 다시 묻지 않고, 지나면 다시
+await syncSeason({budget:8}); assert.equal(tries.length,2);
+skip+=3*3600e3+1000; await syncSeason({budget:8}); assert.equal(tries.length,4);
 // 저장에 실패하면 다음에 다시 하고, 두 번 더해지지 않는다
 back=true; skip+=3*3600e3+1000; failSave=true; await syncSeason({budget:8});
 assert.equal(db.get(AGG_KEY(season)).pl.p_m_1H0.rn,0);
@@ -48,4 +48,36 @@ assert.deepEqual([a.pl.p_m_okH0.rs,a.pl.p_m_okH0.rn],[7,1]);
 assert.equal(new Set(a.totwPool[16].map(p=>p.id)).size,a.totwPool[16].length);
 assert.ok(!db.has('match:m_1')&&!db.has('match:m_2')&&db.has('match:m_ok'));
 assert.equal(totwFromSummaries([db.get(MS_KEY('m_1'))]).players.length,11);
-console.log('평점 자동 복구 모의 검증 통과');
+// 자체 평점: 원본 평점이 없어도 기록이 충분하면 채우고 own을 남긴다. 핵심 항목이 빠지면 내지 않는다
+{
+  const {ownRatings}=await import('../arsenal-dashboard/api/_rating.js');
+  const {applyRatings}=await import('../arsenal-dashboard/api/_pitch.js');
+  const S=(key,value,total)=>({key,stat:{value,...(total!=null?{total}:{})}});
+  const rows=m=>m.ps.map((p,i)=>({player:{id:p.id},team_id:p.t,stats:[{stats:{a:S('minutes_played',i===10?5:90),b:S('accurate_passes',30,36),
+    c:S('touches',45),d:S('duel_won',4),e:S('recoveries',3),f:S('goals',i===9?2:0),g:S('expected_goals',i===9?.8:.05)}}]}));
+  const m=ms('m_own',1), g=emptyAgg(); foldMatch(g,m,17);
+  assert.equal(applyRatings(g,m,rows(m),17),true);
+  const by=Object.fromEntries(m.ps.map(p=>[p.id,p.r]));
+  assert.equal(m.own,1); assert.equal(by.p_m_ownH10,null);   // 10분 미만은 평점 없음
+  assert.ok(Object.values(by).filter(v=>v!=null).every(v=>v>=3&&v<=10));
+  assert.ok(by.p_m_ownH9>by.p_m_ownH8+.8);   // 두 골 넣은 선수가 뚜렷이 높다
+  assert.ok(g.totwPool[17].length>0);
+  const cut=rows(m).map(r=>({...r,stats:[{stats:{a:S('minutes_played',90)}}]}));
+  assert.deepEqual(ownRatings(cut,()=>({pos:2,st:1,gf:1,ga:0})),{});
+}
+// 출전 시간까지 빠진 경기: 요약을 바꿔 넣으면 처음부터 제대로 합산한 것과 같다
+{
+  const {refoldMatch,roleOfSlot}=await import('../arsenal-dashboard/api/_pitch.js');
+  const {emptyRecords,recordMatch,fixMinutes}=await import('../arsenal-dashboard/api/_records.js');
+  const good=ms('m_x',1,7); good.ps[1].min=60; good.ps[0].gk=1; good.ps.push({...good.ps[5],id:'p_sub',st:0,slot:2,min:30,g:1});
+  const bad={...good,ps:good.ps.map(p=>({...p,min:0,r:null}))}, other=ms('m_y',2,6);
+  other.ps=good.ps.map(p=>({...p,r:6}));
+  const A=emptyAgg(),B=emptyAgg(),ra=emptyRecords(),rb=emptyRecords();
+  for(const m of [other,bad]){ foldMatch(A,m,17); recordMatch(ra,m,PA,roleOfSlot); }
+  for(const m of [other,good]){ foldMatch(B,m,17); recordMatch(rb,m,PA,roleOfSlot); }
+  refoldMatch(A,bad,good,17); fixMinutes(ra,good,PA,roleOfSlot);
+  const round=o=>JSON.parse(JSON.stringify(o,(k,v)=>typeof v==='number'?Math.round(v*1e6)/1e6:v));
+  assert.deepEqual(round(A.pl),round(B.pl)); assert.deepEqual(A.players,B.players);
+  assert.deepEqual(ra.players,rb.players); assert.deepEqual(ra.managers,rb.managers);
+}
+console.log('평점 채우기·자체 평점 모의 검증 통과');

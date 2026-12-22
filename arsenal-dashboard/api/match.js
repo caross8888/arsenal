@@ -1,6 +1,7 @@
 // api/match.js — ESPN 경기 상세
 import { espnToMatch } from '../public/live/espn-match.js';
-import { PA, PA_COMP, EURO_LEAGUES, paGet, leagueList, isOurs, currentSeason, posGroupOf, h2hFromLists } from './_pitch.js';
+import { PA, PA_COMP, EURO_LEAGUES, paGet, leagueList, isOurs, currentSeason, posGroupOf, h2hFromLists, MS_KEY, kvGet as paKvGet } from './_pitch.js';
+import { ownRatings } from './_rating.js';
 const SLUG_MAP = {
   PL:  'eng.1',
   UCL: 'uefa.champions',
@@ -44,8 +45,8 @@ function isArsenalMatch(data){
 // (데이터센터마다 20초에 한 번만 실제로 돈다). 브라우저는 매번 묻는다.
 const LIVE_TTL = 20 * 1000, LIVE_CC = 'public, max-age=0, s-maxage=20';
 const isLiveData = d => !!d && d.status === 'In Progress';
-// PitchAPI가 평점을 안 준 경기(2026-12-20부터) — 영구 보관하면 평점이 돌아와도 빈 채로 굳는다. 6시간만 보관하고,
-// 크론(_pitch.js syncSeason)이 평점을 되찾으면 KV의 match:{id}를 지운다.
+// 자체 평점도 못 낸 경기(선수 기록이 덜 온 경우) — 영구 보관하면 나중에 채워져도 빈 채로 굳는다. 6시간만 보관하고,
+// 크론(_pitch.js syncSeason)이 평점을 채우면 KV의 match:{id}를 지운다.
 const UNRATED_SEC = 6 * 60 * 60;
 function missingRatings(d){
   if(!d || d.source !== 'pitchapi' || !d.players) return false;
@@ -211,13 +212,14 @@ async function buildFromPitch(matchId){
   const status = PA_STATUS[info.status] || 'Scheduled';
   const played = status !== 'Scheduled';
   const opt = p => paGet(p, {ms: 8000}).catch(() => null);
-  const [st, pl, lu, ev, mo, h2h0] = await Promise.all([
+  const [st, pl, lu, ev, mo, h2h0, ms] = await Promise.all([
     played ? opt(`/matches/${matchId}/stats`) : null,
     played ? opt(`/matches/${matchId}/players`) : null,
     opt(`/matches/${matchId}/lineups`),
     played ? opt(`/matches/${matchId}/events`) : null,
     played ? opt(`/matches/${matchId}/momentum`) : null,
     opt(`/matches/${matchId}/h2h`),
+    status === 'Full Time' ? paKvGet(MS_KEY(matchId)) : null,
   ]);
   let h2hRaw = h2h0;
   const mkTeam = (t, score) => ({id: t.id, name: t.name || '', crest: t.image_url || null,
@@ -278,6 +280,19 @@ async function buildFromPitch(matchId){
   // ── 선수 ──
   const psById = {};
   (Array.isArray(pl) ? pl : []).forEach(r => { if(r.player) psById[r.player.id] = r; });
+  // 평점: 원본 → 크론이 저장해 둔 경기 요약(2026-12-19까지는 실제 평점) → 자체 평점. 진행 중엔 자체 평점을 내지 않는다.
+  let kept = {}, ownRated = false;
+  if(status === 'Full Time' && !Object.values(psById).some(r => PA_STAT(r, 'rating_title') != null)){
+    for(const p of (ms && ms.ps) || []) if(p.r != null) kept[p.id] = p.r;
+    ownRated = !!(ms && ms.own);
+    if(!Object.keys(kept).length){
+      const pos = {}, start = {};
+      for(const s of ['home', 'away']) for(const [k, on] of [['starters', 1], ['subs', 0]]) for(const p of ((lu && lu[s] && lu[s][k]) || [])){ pos[p.player_id] = posGroupOf(p.position_id); start[p.player_id] = on; }
+      kept = ownRatings(pl, (id, t) => { const h = t === home.id; return {pos: pos[id], st: start[id], yc: (cards[id] || {}).yellow, rc: (cards[id] || {}).red,
+        gf: h ? home.score : away.score, ga: h ? away.score : home.score}; });
+      ownRated = Object.keys(kept).length > 0;
+    }
+  }
   const mapPlayer = (p, starter) => {
     const ps = psById[p.player_id];
     const sm = subMin[p.player_id] || {};
@@ -288,7 +303,8 @@ async function buildFromPitch(matchId){
       starter, formationPlace: null,
       // 세로 피치 좌표 — pitch_x는 깊이(GK 0.1 → FW 0.87), pitch_y는 가로(오른쪽 0.88 → 왼쪽 0.13)
       layout: starter && (p.pitch_x || p.pitch_y) ? {x: 1 - p.pitch_y, y: p.pitch_x} : null,
-      rating: PA_STAT(ps, 'rating_title') ?? null,
+      rating: PA_STAT(ps, 'rating_title') ?? kept[p.player_id] ?? null,
+      ...(ownRated && kept[p.player_id] != null ? {ratingOwn: true} : {}),
       subbedOut: !!sm.out, subbedIn: !!sm.in, subTime: sm.in || sm.out || null,
       subFor: swap[p.player_id] || null,
       stats: {

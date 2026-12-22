@@ -36,6 +36,19 @@ export function recordMatch(book, m, PA, roleOfSlot){
   return true;
 }
 
+// 출전 시간 없이 이미 기록한 경기 보정 — 선발은 시간만, 그때 빠진 교체 선수는 줄 전체를 더한다
+export function fixMinutes(book, m, PA, roleOfSlot){
+  if(!book.done[m.id]) return false;
+  delete book.done[m.id];
+  recordMatch(book, {...m, lu:{}, ps:m.ps.filter(p => !p.st)}, PA, roleOfSlot);
+  book.done[m.id] = 1;
+  for(const p of m.ps){
+    const row = p.st && book.players[p.id]?.teams[p.t];
+    if(row && (m.lg === PA.PL || p.t === PA.ARSENAL)) row.minutes += p.min || 0;
+  }
+  return true;
+}
+
 export function careerRows(books, id){
   const rows = [];
   for(const [season, book] of books){

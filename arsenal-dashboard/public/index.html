@@ -3353,8 +3353,8 @@ function matchMetaQS(m){
 }
 function matchDetailUrl(m){
   var slug=COMP_SLUG_MAP[m.competition&&m.competition.short]||'eng.1';
-  // v4: 평점이 빠진 채 1년짜리로 굳은 응답(2026-12-20 이후 PitchAPI 경기)만 버린다. 그 전 경기 캐시는 그대로 쓴다.
-  var v=(/^m_/.test(String(m.id))&&Date.parse(m.utcDate)>=Date.UTC(2026,11,20))?4:3;
+  // v5: 평점이 빠진 채 굳은 응답(2026-12-20 이후 PitchAPI 경기)만 버린다(v4는 자체 평점 전의 6시간짜리). 그 전 경기 캐시는 그대로 쓴다.
+  var v=(/^m_/.test(String(m.id))&&Date.parse(m.utcDate)>=Date.UTC(2026,11,20))?5:3;
   return FN+'/match?id='+m.id+'&slug='+slug+'&v='+v+matchMetaQS(m);
 }
 // 팀 이름은 API마다 다르게 온다 — 일정 카드(Fotmob 팀 일정)는 짧은 표시명
@@ -8730,6 +8730,7 @@ function renderPlayerTable(side, players, visible){
     subs.forEach(function(p){ html+=renderPlayerRow(p, showRating); });
     html+='</tbody></table></div>';
   }
+  if(players.some(function(p){ return p.ratingOwn; })) html+='<div style="font-size:10px;color:var(--text-secondary);text-align:right;padding:6px 14px 0;">평점은 경기 기록으로 자체 계산한 값입니다</div>';
   html+='</div>';
   return html;
 }
