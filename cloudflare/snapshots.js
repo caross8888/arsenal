@@ -150,7 +150,7 @@ export async function runSnapshots(bucket, call, ctx, assets){
     const season = seasonName(seasonStartYear()-1);
     const old = await readFile(bucket, 'pa-prev-sync.json');
     // v: 직전 시즌에 새로 채울 것이 생기면 올린다(하루를 기다리지 않고 바로 시작) — 2: 시즌 성적(pa:stats)
-    if(old?.season !== season || old.v !== PREV_SYNC_V || due(old.at, old.failed ? 3600 : old.pending ? 60 : 86400)){
+    if(old?.season !== season || old.v !== PREV_SYNC_V || due(old.at, old.failed ? 600 : old.pending ? 60 : 86400)){
       try {
         const rep = await syncSeason({season, budget:SYNC_PA_BUDGET});
         await put(bucket, 'pa-prev-sync.json', JSON.stringify({season, v:PREV_SYNC_V, at:now, ...rep}));
