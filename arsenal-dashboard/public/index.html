@@ -13634,7 +13634,7 @@ var PERF_STAT_KO = {
   'Assists':'어시스트', 'xA':'기대 어시스트(xA)', 'Accurate passes':'성공 패스',
   'Pass accuracy':'패스 성공률', 'Line-breaking passes':'라인 브레이킹 패스',
   'Chances created':'찬스 생성',
-  'Dribbles':'드리블 시도', 'Dribbles success rate':'드리블 성공률',
+  'Dribbles':'드리블 성공', 'Dribbles success rate':'드리블 성공률',
   'Duels won':'듀얼 승리', 'Duels won %':'듀얼 승률', 'Touches':'터치',
   'Touches in opposition box':'상대 박스 터치', 'Dispossessed':'볼 뺏김',
   'Fouls won':'파울 유도',
@@ -13647,6 +13647,13 @@ var PERF_STAT_KO = {
   'Goals prevented':'실점 방지(PSxG)', 'Error led to goal':'실점 유발 실수',
   'Acted as sweeper':'스위퍼 역할',
   'Accurate long balls':'성공 롱볼', 'Long ball accuracy':'롱볼 성공률',
+  'Expected goals (xG)':'기대득점(xG)', 'Expected assists (xA)':'기대 어시스트(xA)',
+  'Penalty goals':'PK 득점', 'Headed shots':'헤더 슈팅', 'Big chances missed':'빅찬스 미스',
+  'Big chances created':'빅찬스 생성', 'Successful crosses':'성공 크로스', 'Cross accuracy':'크로스 성공률',
+  'Passes into final third':'파이널서드 패스',
+  'Aerials won':'공중볼 승리', 'Aerials won %':'공중볼 승률', 'Penalties awarded':'PK 유도',
+  'Interceptions':'인터셉트', 'Blocks':'블록', 'Fouls committed':'파울',
+  'Saves inside box':'박스 안 슈팅 선방', 'High claims':'하이클레임', 'Walking':'걷기', 'Jogging':'조깅',
 };
 function perfBarColor(rank){
   return rank>=70 ? 'var(--green)' : rank>=25 ? 'var(--amber)' : 'var(--loss)';
@@ -14350,7 +14357,8 @@ function openPlayerModal(p, level, isLiveRefresh, scopedFade, initialTab) {
             h += '<div class="perf-stat-row" data-total="'+totalN+'" data-per90="'+per90N+'" data-rank-total="'+rankTotal+'" data-rank-per90="'+rankPer90+'" data-format="'+it.statFormat+'">';
             h += '<div class="perf-stat-label">'+(PERF_STAT_KO[it.title]||it.title)+'</div>';
             h += '<div class="perf-stat-val">'+dispVal+'</div>';
-            h += '<div class="perf-stat-bar"><div class="perf-stat-bar-fill" style="width:'+rankTotal+'%;background:'+barColor+'"></div></div>';
+            // 비교할 선수가 없는 항목(유럽대항전 등)은 막대를 비워 두지 않고 숨긴다 — 0%로 읽힌다
+            h += '<div class="perf-stat-bar"'+(it.percentileRank==null?' style="visibility:hidden"':'')+'><div class="perf-stat-bar-fill" style="width:'+rankTotal+'%;background:'+barColor+'"></div></div>';
             h += '</div>';
           });
         });

@@ -1,3 +1,4 @@
+import { STATS_KEY, statsReady, perfGroups } from './_season_stats.js';
 import {legacyPlayerArchive, playerBio} from './_player_bio.js';
 import {TRAITS_KEY, positionRadar} from './_traits.js';
 import {HEAT_KEY, playerHeatmap} from './_heatmaps.js';
@@ -87,7 +88,7 @@ const KV_TOKEN = process.env.KV_REST_API_TOKEN;
 // 다시 받아 같은 키에 덮어쓴다. playerSeason은 영구 저장이라 잘못 들어간 값이
 // 스스로는 안 고쳐지고, player:*(7일 TTL)도 응답에 필드가 추가되면(예: seasons)
 // 옛 스냅샷을 그대로 내보내는 동안 프론트가 그 필드 없이 그려야 해서 같이 건다.
-const PLAYER_SEASON_SCHEMA = 7;
+const PLAYER_SEASON_SCHEMA = 8;   // 8: 시즌 성적 항목 복구(_season_stats.js)
 const KV_TTL_SEC = 7 * 24 * 60 * 60; // 일주일 지나면 자동 만료 — 안 쓰는 선수 데이터가 무한정 안 쌓이게
 
 async function kvSetPlayer(id, data){
@@ -2142,9 +2143,9 @@ export default async function handler(req, res) {
           competitions:saved.competitions, shotmap:saved.shotmap || [],
           heatmap:saved.heatmap || [], traits:saved.traits || null, archivedCareer:saved.career || []});
       }
-      const [books, heat, archive, aggCur, aggPrev, traitBook, cached] = await Promise.all([
+      const [books, heat, archive, aggCur, aggPrev, traitBook, statBook, cached] = await Promise.all([
         recordBooks(), paKV(HEAT_KEY(seasonName_)), archivePromise, paKV(AGG_KEY(curName)),
-        paKV(AGG_KEY(prevName)), paKV(TRAITS_KEY(seasonName_)),
+        paKV(AGG_KEY(prevName)), paKV(TRAITS_KEY(seasonName_)), paKV(STATS_KEY(seasonName_)),
         wantPrevSeason ? kvGetPlayerSeason(playerId, seasonName_) :
           (!nocache ? kvGetJSON('player:' + playerId) : null),
       ]);
@@ -2158,13 +2159,14 @@ export default async function handler(req, res) {
       }
       const seasons = [...available].sort().reverse().slice(0,5)
         .map(name => ({name, senior:true, youth:false}));
-      if(wantPrevSeason && !seasonAgg?.pl?.[playerId] && !seasonAgg?.euro?.[playerId] && archive.seasons[seasonName_]){
+      // 직전 시즌도 Fotmob 때 저장한 기록이 있으면 그걸 쓴다 — 국내 컵대회까지 있고 항목이 더 많다
+      if(wantPrevSeason && archive.seasons[seasonName_]){
         const saved = archive.seasons[seasonName_];
         return res.json({id:playerId, season:seasonName_, src:'archive', seasons,
           competitions:saved.competitions, shotmap:saved.shotmap || [],
           heatmap:saved.heatmap || [], traits:saved.traits || null, archivedCareer:saved.career || []});
       }
-      if(cached?.schemaV===PLAYER_SEASON_SCHEMA && cached.src==='pa' && cached.season===seasonName_ && cached.competitions &&
+      if(cached?.schemaV===PLAYER_SEASON_SCHEMA && cached.src==='pa' && (cached.fullStats || !statsReady(statBook, seasonAgg)) && cached.season===seasonName_ && cached.competitions &&
         ![...available].some(name => !archive.seasons[name] && !cached.seasons?.some(row => row.name===name))){
         return res.json({...cached, seasons, career, heatmap, traits, preferredFoot:archive.preferredFoot,
           profile:{...cached.profile,...bio}, changedOther:false, changedTraits:false, fromCache:true});
@@ -2176,40 +2178,23 @@ export default async function handler(req, res) {
       ]);
       const agg = (wantPrevSeason ? aggPrev : aggCur) || emptyAgg();
       const reg = (aggCur && aggCur.players && aggCur.players[playerId]) || (aggPrev && aggPrev.players && aggPrev.players[playerId]) || {};
-      // 리그 전체 대비 백분위(90분 이상 뛴 선수 중) — Fotmob이 주던 percentileRank를 같은 합계로 계산한다
-      const pool = Object.values(agg.pl || {}).filter(s => s.min >= 90);
-      const pct = (val, me) => {
-        if(me == null || !pool.length) return undefined;
-        const vs = pool.map(val).filter(v => v != null);
-        return Math.round(vs.filter(v => v < me).length / vs.length * 100);
-      };
-      const per90 = (s, k) => s.min ? s[k] / s.min * 90 : 0;
-      const line = (title, s, k, fmt) => ({
-        title, statValue: fmt === 'f' ? Math.round(s[k] * 100) / 100 : s[k], per90: Math.round(per90(s, k) * 100) / 100,
-        percentileRank: pct(x => x[k], s[k]), percentileRankPer90: pct(x => per90(x, k), per90(s, k)),
-        statFormat: fmt === 'f' ? 'fraction' : 'integer'});
-      const compOf = (s, name, withPct) => {
-        const gk = reg.pos === 0 || s.sv + s.gc > 0;
-        const groups = [
-          {title: 'Shooting', items: [line('Goals', s, 'g'), line('Expected goals (xG)', s, 'xg', 'f'), line('Shots', s, 'sh'), line('Shots on target', s, 'sot')]},
-          {title: 'Passing', items: [line('Assists', s, 'as'), line('Expected assists (xA)', s, 'xa', 'f')]},
-        ];
-        if(gk) groups.push({title: 'Goalkeeping', items: [line('Saves', s, 'sv'), line('Goals conceded', s, 'gc'), line('Clean sheets', s, 'cs')]});
-        groups.push({title: 'Discipline', items: [line('Yellow cards', s, 'yc'), line('Red cards', s, 'rc')]});
-        if(!withPct) groups.forEach(g => g.items.forEach(it => { delete it.percentileRank; delete it.percentileRankPer90; }));
-        return {
-          name, appearances: s.app, starts: s.st, goals: s.g, assists: s.as, yellowCards: s.yc, redCards: s.rc,
-          minutesPlayed: s.min, cleanSheets: s.cs, goalsConceded: s.gc,
-          avgRating: s.rn ? Math.round(s.rs / s.rn * 100) / 100 : undefined,
-          perfGroups: groups,
-        };
-      };
+      // 백분위는 같은 포지션(270분 이상, 부족하면 90분 이상)끼리 — Fotmob과 같은 방식. 유럽대항전은 아스날 기록뿐이라 비교하지 않는다.
+      const samePos = Object.entries(agg.pl || {}).filter(([id, s]) => ((agg.players || {})[id] || {}).pos === reg.pos);
+      const enough = min => samePos.filter(([, s]) => s.min >= min);
+      const extra = statsReady(statBook, agg) ? statBook : null;   // 크론이 채우는 중이면 기본 항목만
+      const peers = (enough(270).length >= 20 ? enough(270) : enough(90)).map(([id, s]) => ({s, x: extra && extra.pl[id]}));
+      const compOf = (s, name, x, withPct) => ({
+        name, appearances: s.app, starts: s.st, goals: s.g, assists: s.as, yellowCards: s.yc, redCards: s.rc,
+        minutesPlayed: s.min, cleanSheets: s.cs, goalsConceded: s.gc,
+        avgRating: s.rn ? Math.round(s.rs / s.rn * 100) / 100 : undefined,
+        perfGroups: perfGroups(s, x || null, {keeper: reg.pos === 0 || s.sv + s.gc > 0, peers: withPct ? peers : []}),
+      });
       const competitions = {};
       const plLine = (agg.pl || {})[playerId], euLine = (agg.euro || {})[playerId];
-      if(plLine && (plLine.app || plLine.st)) competitions.PL = compOf(plLine, 'Premier League', true);
+      if(plLine && (plLine.app || plLine.st)) competitions.PL = compOf(plLine, 'Premier League', extra && extra.pl[playerId], true);
       if(euLine && (euLine.app || euLine.st)){
         const euCode = ucl.some(m => isOurs(m)) ? 'UCL' : 'UEL';
-        competitions[euCode] = compOf(euLine, PA_COMP[euCode === 'UCL' ? PA.UCL : PA.UEL].name, false);
+        competitions[euCode] = compOf(euLine, PA_COMP[euCode === 'UCL' ? PA.UCL : PA.UEL].name, extra && extra.eu[playerId], false);
       }
       // 기존 슈팅 캐시에는 이미지가 없어 같은 시즌의 일정으로 보완한다.
       const teamId = reg.t || null;
@@ -2247,7 +2232,7 @@ export default async function handler(req, res) {
         isArsenal: teamId === ARSENAL_TEAM_ID,
       };
       result = {
-        id: playerId, src: 'pa', profile,
+        id: playerId, src: 'pa', profile, fullStats: !!extra,
         season: seasonName_, seasons,
         preferredFoot: archive.preferredFoot, contractEnd: null,
         competitions, shotmap, heatmap, traits, youthCareer: [], career,
@@ -2266,7 +2251,7 @@ export default async function handler(req, res) {
       } else if(aggPrev && Object.keys(competitions).length){
         // 직전 시즌 합계가 다 쌓였을 때만 영구 저장(크론이 아직 채우는 중이면 반쪽이 굳는다)
         const prevList = await leagueList(PA.PL, prevName, {maxAgeMs: 30 * 86400000}).catch(() => []);
-        const complete = aggPrev.recordsReady && prevList.length && prevList.filter(m => m.st === 'F').every(m => aggPrev.done[m.id]);
+        const complete = aggPrev.recordsReady && extra && prevList.length && prevList.filter(m => m.st === 'F').every(m => aggPrev.done[m.id]);
         if(complete){
           result.schemaV = PLAYER_SEASON_SCHEMA;
           await kvSetPlayerSeason(playerId, seasonName_, result, teamId === ARSENAL_TEAM_ID ? null : PLAYER_SEASON_TTL_OTHER);

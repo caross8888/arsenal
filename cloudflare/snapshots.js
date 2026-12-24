@@ -19,6 +19,7 @@ const SEC = 1000;
 // 남은 경기가 있으면 1분마다, 다 채웠으면 10분마다. 한 번에 PitchAPI 8회(경기 2개 남짓) — 아래 BUDGET과 같이 센다.
 const SYNC_PA_BUDGET = 8;
 const SYNC_TTL = {pending: 60, idle: 600};
+const PREV_SYNC_V = 2;
 const BUDGET = 30;   // 한 실행에 쓸 외부 요청 상한(한도 50 — 한 항목이 최대 15~20번 쓸 수 있어 여유를 둔다)
 // 메인 화면 묶음 — public/index.html의 HOME_TYPES와 같은 8종. 숫자는 보관 시간(초)이다.
 // {live, idle}인 항목은 경기가 있어야 바뀌므로(사용자 지정 — 바뀐 게 없어도 확인할 때마다 KV·원본을 읽어서,
@@ -148,12 +149,13 @@ export async function runSnapshots(bucket, call, ctx, assets){
     // 직전 시즌은 이번 시즌 동기화가 쉬는 분에만 같은 호출 예산으로 채운다.
     const season = seasonName(seasonStartYear()-1);
     const old = await readFile(bucket, 'pa-prev-sync.json');
-    if(old?.season !== season || due(old.at, old.failed ? 3600 : old.pending ? 60 : 86400)){
+    // v: 직전 시즌에 새로 채울 것이 생기면 올린다(하루를 기다리지 않고 바로 시작) — 2: 시즌 성적(pa:stats)
+    if(old?.season !== season || old.v !== PREV_SYNC_V || due(old.at, old.failed ? 3600 : old.pending ? 60 : 86400)){
       try {
         const rep = await syncSeason({season, budget:SYNC_PA_BUDGET});
-        await put(bucket, 'pa-prev-sync.json', JSON.stringify({season, at:now, ...rep}));
+        await put(bucket, 'pa-prev-sync.json', JSON.stringify({season, v:PREV_SYNC_V, at:now, ...rep}));
       } catch(e){
-        await put(bucket, 'pa-prev-sync.json', JSON.stringify({season, at:now, failed:1}));
+        await put(bucket, 'pa-prev-sync.json', JSON.stringify({season, v:PREV_SYNC_V, at:now, failed:1}));
         console.error('[snapshot] 직전 시즌 동기화 실패: ' + e.message);
       }
     }

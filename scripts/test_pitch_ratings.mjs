@@ -13,6 +13,7 @@ const list=[ms('m_old',30),ms('m_ok',5,7),ms('m_1',2),ms('m_2',3)];
 const db=new Map(), agg=emptyAgg(), meta={};
 for(const m of list){ db.set(MS_KEY(m.id),m); meta[m.id]={r:'16'}; foldMatch(agg,m,16); db.set('match:'+m.id,{x:1}); }
 db.set(AGG_KEY(season),agg); db.set(META_KEY(season),meta);
+db.set('pa:stats:v1:'+season,{done:Object.fromEntries(list.map(m=>[m.id,1])),retry:{},pl:{},eu:{}});   // 시즌 성적 채우기는 다른 테스트에서
 for(const lg of [PA.PL,...EURO_LEAGUES]) db.set(`pa:list:v1:${lg}:${season}`,{at:t0+1e9,matches:lg===PA.PL?
   list.map(m=>({id:m.id,t:m.at,st:'F',h:{id:m.h,n:m.hn},a:{id:m.a,n:m.an},sh:1,sa:0})):[]});
 let back=false, tries=[], failSave=false;

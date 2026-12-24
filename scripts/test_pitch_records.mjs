@@ -36,6 +36,7 @@ for(const row of rows){
 }
 db.set(AGG_KEY(season),agg);
 db.set(META_KEY(season),meta);
+db.set('pa:stats:v1:'+season,{done:Object.fromEntries(rows.map(r=>[r.id,1])),retry:{},pl:{},eu:{}});
 const before=emptyRecords();
 recordMatch(before,{...fixture(1,true,0,{...player,t:b}),lu:{}},PA,roleOfSlot);
 db.set(RECORD_KEY(prev),before);

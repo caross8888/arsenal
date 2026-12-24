@@ -1,5 +1,6 @@
 import {TRAITS_KEY, emptyTraitBook, addTraitMatch} from './_traits.js';
 import { ownRatings } from './_rating.js';
+import { STATS_KEY, emptyStatBook, addStatMatch } from './_season_stats.js';
 import {HEAT_KEY, emptyHeatmaps, addMatchHeatmaps} from './_heatmaps.js';
 import {ARTETA_KEY, officialResults} from './_arteta.js';
 import {RECORD_KEY, emptyRecords, recordMatch, fixMinutes} from './_records.js';
@@ -301,7 +302,7 @@ function minutesFromEvents(lineup, events){
   return out;
 }
 // 선수 줄 + 라인업 + 이벤트(카드·교체) → 작게. withShots면 슈팅(아스날 경기만 — 선수 상세 슈팅맵)도 받는다.
-export async function buildMatchSummary(m, league, {withShots = false} = {}){
+export async function buildMatchSummary(m, league, {withShots = false, onPlayers = null} = {}){
   const id = m.id;
   const [pl, lu, ev, sh] = await Promise.all([
     paGet(`/matches/${id}/players`),
@@ -356,6 +357,7 @@ export async function buildMatchSummary(m, league, {withShots = false} = {}){
     const own = ownRatings(pl, whoOf(out));
     for(const p of ps) if(own[p.id] != null){ p.r = own[p.id]; out.own = 1; }
   }
+  if(onPlayers && ps.length) onPlayers(pl);
   if(withShots && sh){
     out.shots = [];
     for(const per of (sh.periods || [])) for(const s of (per.shots || [])){
@@ -557,6 +559,7 @@ export function applyRatings(agg, ms, rows, round){
   return true;
 }
 
+const statScope = lg => lg === PA.PL ? {} : {euro: true, onlyTeam: PA.ARSENAL};
 // ── 크론: 빠진 경기 정보·요약을 조금씩 채운다 ─────────────────────────────
 // budget: 이번 실행에서 PitchAPI를 부를 최대 횟수. 남은 일 수(pending)를 돌려준다 — 남았으면 크론이 1분 뒤 또 부른다.
 export async function syncSeason({budget = 16, season = currentSeason()} = {}){
@@ -569,9 +572,9 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   for(const lg of EURO_LEAGUES) lists[lg] = await leagueList(lg, season, {maxAgeMs: maxAge || 30 * 60 * 1000}).catch(() => []);
   // 읽기 실패를 빈 시즌으로 오인해 기존 합계를 덮어쓰지 않는다.
   if(!kvReady()) throw new Error('KV 설정 없음');
-  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season), HEAT_KEY(season), TRAITS_KEY(season), NORATE_KEY(season)]);
-  if(!Array.isArray(stored) || stored.length !== 7) throw new Error('시즌 기록 조회 실패');
-  const [meta0, agg0, shots0, book0, heat0, traits0, nr0] = stored.map(v => v == null ? null : JSON.parse(v));
+  const stored = await kvCmd(['MGET', META_KEY(season), AGG_KEY(season), SHOTS_KEY(season), RECORD_KEY(season), HEAT_KEY(season), TRAITS_KEY(season), NORATE_KEY(season), STATS_KEY(season)]);
+  if(!Array.isArray(stored) || stored.length !== 8) throw new Error('시즌 기록 조회 실패');
+  const [meta0, agg0, shots0, book0, heat0, traits0, nr0, stats0] = stored.map(v => v == null ? null : JSON.parse(v));
   const book = book0 || emptyRecords();
   const meta = meta0 || {}, agg = agg0 && agg0.v === 1 ? agg0 : emptyAgg(), shots = shots0 || {};
   let metaChanged = false, aggChanged = false, shotsChanged = false;
@@ -602,6 +605,8 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   // 아스날 경기 먼저, 그다음 최근 경기부터 — 처음 채울 때(약 2시간) 1군 명단·선수 상세·예상 XI가 몇 분 안에 뜨게
   needStats.sort((x, y) => (isOurs(y.m) - isOurs(x.m)) || (Date.parse(y.m.t) - Date.parse(x.m.t)));
   const nr = nr0 || {ids: {}}, recovered = [];
+  const statBook = stats0 || emptyStatBook();
+  let statsChanged = false;
   let nrChanged = false;
   // 합계가 먼저(화면에 바로 보이는 값), 라운드는 남는 예산으로. 합계엔 라운드가 필요하니 그 경기 정보부터.
   for(const {m, lg} of needStats){
@@ -609,7 +614,9 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     if(used() + need > budget) break;
     try {
       if(!meta[m.id]){ meta[m.id] = metaOf(await paGet(`/matches/${m.id}`)); metaChanged = true; report.rounds++; }
-      const ms = await buildMatchSummary(m, lg, {withShots: isOurs(m)});
+      const ms = await buildMatchSummary(m, lg, {withShots: isOurs(m), onPlayers: rows => {
+        if(addStatMatch(statBook, m.id, rows, statScope(lg))) statsChanged = true;
+      }});
       if(!ms.ps.length) throw new Error('선수 기록 없음');
       if(ms.shots){
         for(const s of ms.shots){ if(s.t !== PA.ARSENAL || !s.p) continue; (shots[s.p] = shots[s.p] || []).push({...s, m: m.id, comp: PA_COMP[lg].code, h: m.h.n, a: m.a.n, hid: m.h.id, aid: m.a.id, hi: m.h.img, ai: m.a.img, hs: m.sh, as: m.sa, d: m.t}); }
@@ -674,6 +681,18 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     if(addMatchHeatmaps(heat, m.id, PA_COMP[lg].code, data, PA.ARSENAL)) report.heatmaps++;
     else heat.retry[m.id] = now + 6 * 3600000;
   }
+  // 시즌 성적(_season_stats.js) — 이 기능 전에 합산한 경기를 한 번에 3경기씩 채운다. 새 경기는 위에서 같은 응답으로 바로 넣는다.
+  const inEuro = new Set(EURO_LEAGUES.flatMap(lg => (lists[lg] || []).map(m => m.id)));
+  const statPending = Object.keys(agg.done).filter(id => !statBook.done[id] && listed[id] && (statBook.retry[id] || 0) <= now)
+    .sort((a, b) => Number(isOurs(listed[b])) - Number(isOurs(listed[a])) || Date.parse(listed[b].t) - Date.parse(listed[a].t));
+  let statAttempts = 0;
+  for(const id of statPending){
+    if(used() >= budget || statAttempts >= 3) break;
+    statAttempts++;
+    statsChanged = true;
+    const rows = await paGet(`/matches/${id}/players`, {ms: 5000}).catch(() => null);
+    if(!addStatMatch(statBook, id, rows, statScope(inEuro.has(id) ? PA.UCL : PA.PL))) statBook.retry[id] = now + 6 * 3600000;
+  }
   const traitBook = traits0 || emptyTraitBook();
   const traitPending = lists[PA.PL].filter(m => settled(m) && !traitBook.done[m.id] && (traitBook.retry[m.id] || 0)<=now)
     .sort((a,b) => Number(isOurs(b))-Number(isOurs(a)) || Date.parse(b.t)-Date.parse(a.t));
@@ -687,6 +706,7 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
     else traitBook.retry[m.id] = now + 6*3600000;
   }
   const writes = msWrites.slice();
+  if(statsChanged) writes.push([STATS_KEY(season), statBook]);
   if(traitAttempts) writes.push([TRAITS_KEY(season), traitBook]);
   if(heatAttempts) writes.push([HEAT_KEY(season), heat]);
   if(added || missing.length > batch.length) writes.push([RECORD_KEY(season), book]);
@@ -707,6 +727,8 @@ export async function syncSeason({budget = 16, season = currentSeason()} = {}){
   report.records = added;
   report.pending += missing.length > batch.length ? missing.length - batch.length : 0;
   report.pending += heatPending.length - heatAttempts;
+  report.stats = {done: Object.keys(statBook.done).length, left: statPending.length - statAttempts};
+  report.pending += report.stats.left;
   if(recovered.length) report.pending += Object.keys(nr.ids).length;   // 채워지는 중이면 1분 뒤 바로 이어서
   report.calls = used();
   return report;
